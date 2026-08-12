@@ -1,0 +1,2729 @@
+/**
+********************************************************************************
+Apex Class Name - ADC_DTP_AccountHandler
+Version - 1.0
+Created Date - Feb 17, 2017
+Function - Account Trigger Handler to facilate all account related business flow via trigger
+Division - ADC_DTP
+
+Modification Log :
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team          20/02/2017           Original Version
+* Cognizant Team  17/09/2021   Updated Version With IOS user requirement.
+* Cognizant Team  15/11/2021     Updated Version with unity and testing team changes and approved by MadhavI  
+* Cognizant Team          30/09/2022           Updated Version With Self Certification changes for issue relating to Marketing Opt-Outs
+* Cognizant Team  25/10/2022   Updated Version With consent date based on Acquisition program
+* Cognizant Team  04/08/2023   Updated Version With FSL3,FSL3 dependent products requirement.
+* Cognizant Team  19/08/2024   Updated Version With Updated API Version above 45
+* Cognizant Team  22/08/2025   Updated Version With Added condition for the Informatica Upgrade 10.5
+* Cognizant Team  23/04/2026   Updated Version With Removed Products FSL2,FSL2+,FSL3 from efso
+* Cognizant Team  19/05/2026   Updated Version With Added Publishes ESL IPC consent platform events for Account After inserts and After Updates.
+
+*********************************************************************************
+*/
+public class ADC_DTP_AccountHandler implements ADC_Lib_TriggerHandler{
+   
+    static
+    {
+        ADC_Lib_DebugManager.push('Class :: ADC_DTP_AccountHandler');
+    }
+   
+    //Variables
+    public static boolean acntStopRecursionForInsert = false;
+    private static boolean acntStopRecursionForUpdate = false;
+    private static List<Address__c> updateAddressList = New List<Address__c>();
+    private static Map<Id, Address__c> addressByAccountMap = new Map<Id, Address__c>();
+    static final String CONNECTION_NAME = System.Label.ConnectionName;
+    private static boolean iseFROExecuted = false;
+    //public static Map<id,datetime> mapLastModifiedDate;
+    //static List<PartnerNetworkRecordConnection> partnerRecordList = new List<PartnerNetworkRecordConnection>();
+    /**
+*@description constructor
+*/
+    public ADC_DTP_AccountHandler(){}
+   
+    /**
+*@description: To handle Before Insert trigger for Account
+*@return: void
+**/
+    public static void isBeforeInsert()
+    {
+        System.debug('acntStopRecursionForInsert:::'+acntStopRecursionForInsert);
+        if(!acntStopRecursionForInsert)
+        {
+            setTestingSupplierCategory(Trigger.new);
+            setInsulinSupplierCategory(Trigger.new);
+            setPrimaryAddressIfBlank(Trigger.new);
+            setSecAddSameAsPrimAdd(Trigger.new);
+            setDiabaticProfile(Trigger.new);
+            //   setCGMHighValueCustomer(Trigger.new);
+            changeNameToCamelCase(Trigger.new);
+            optInVersionImpacts(Trigger.new);
+            setBirthDateText(Trigger.new);
+            calculateAccountEligibiltyForEcards( Trigger.new );
+            setExternalSystemName(Trigger.new);
+            // calculateeFROEligibility(Trigger.new);
+            //Commented by Pankaj(10/7/2026) as part of UFP ADC 867
+            //smsoptinhandleInsert(Trigger.new);
+           
+for(Account acc : (List<Account>)Trigger.new){
+    acc.PersonMobilePhone =
+        ADC_DTP_PhoneNumberUtil.cleanPhoneNumbers(acc.PersonMobilePhone);
+}
+
+            list<Account> listAcc = Trigger.new;
+            for(Account acc : listAcc)
+            {
+                if(ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser())
+                {
+                    // Eligibility_for_Marketo_Sync__pc commented by Lokesh As requested by Rahul DATE-06/Jun/2022
+                    //acc.Eligibility_for_Marketo_Sync__pc = true;
+                    updateInsuranceTypeFieldsConnection(Trigger.new);
+                }
+                else
+                {
+                    updateInsuranceTypeFieldsEC3User(Trigger.new);
+                }
+            }
+           
+           
+           
+            sendEmailtoRxRDisposition(Trigger.new);
+            //checkPhoneNumbers(Trigger.new);
+        }
+       
+       
+    }
+   
+    /**
+*@description: To handle After Insert trigger for Account
+*@return: void
+**/
+    public static void isAfterInsert()
+    {
+        List<Id> AccountIdList = new List<Id>();
+        if(!acntStopRecursionForInsert)
+        {
+            acntStopRecursionForInsert=true;
+            insertAddressRecords( trigger.new );
+            createCase(Trigger.new);
+           
+            //Description:
+            //Start //Publishes ESL IPC consent platform events for Account inserts.Added By Lokesh on 19-May-2026
+           
+            ADC_DTP_ESL_IPC_Consent_Helper.publishEvents((List<Account>)Trigger.new,null,true);
+            //Ended
+            for(SObject sObj : Trigger.new){
+                Account ac=(Account)sObj;
+                System.debug('ac.PersonMobilePhone==>'+ac.PersonMobilePhone);
+                if(ac.PersonMobilePhone != null && ac.SMSOptIn__pc == 'Opt-In (Unverified)'){
+                    AccountIdList.add(ac.Id);
+                }
+            }
+            if(!AccountIdList.isEmpty() && userinfo.getFirstName() == 'Website1'){
+                System.debug('inside==111==>'+AccountIdList);
+                ADC_DTP_USERSFMCApiController.sendSMSOptinDetails(AccountIdList);
+            }
+            if( !ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser())
+            {
+                // mapLastModifiedDate = new Map<Id,Datetime>();
+                //pushToPartnerNetwork( trigger.new );
+                pushtoPartnerRecordStaging(trigger.new);
+            }
+        }
+    }
+    /**
+*@description: To handle Before Update trigger for Account
+*@return: void
+**/
+    public static void isBeforeUpdate(){
+       
+        System.debug('acntStopRecursionForUpdate:::'+acntStopRecursionForInsert+'::'+acntStopRecursionForUpdate);
+        if(!acntStopRecursionForInsert && !acntStopRecursionForUpdate)
+        {  
+            smsoptinhandleUpdate(
+                (List<Account>) Trigger.new,
+                (Map<Id, Account>) Trigger.oldMap
+            );
+           
+for(Account acc : (List<Account>)Trigger.new){
+    acc.PersonMobilePhone =
+        ADC_DTP_PhoneNumberUtil.cleanPhoneNumbers(acc.PersonMobilePhone);
+}
+
+            String userFirstName = UserInfo.getFirstName();
+            String userLastName = UserInfo.getLastName();
+            if ((((userFirstName!=null) && userFirstName == 'Connection' && (userLastName!=null) && userLastName== 'User')) || Test.isRunningTest())
+            {
+                ADC_DTP_Util_Integrations.processConnectionFieldUpdates(Trigger.oldMap, Trigger.newMap);
+               
+                updateInsuranceTypeFieldsConnection(Trigger.new);
+            }
+            else
+            {
+                updateInsuranceTypeFieldsEC3User(Trigger.new);
+                // updateInsuranceTypeFieldsConnection(Trigger.new);
+            }
+            //Added the condition for the Informatica Upgrade 10.5 22/8/2024
+            if(userinfo.getFirstName() != System.label.InformaticaUserFirstName && userinfo.getLastName() != System.label.InformaticaUserLastName){
+               
+                calculateAccountEligibiltyForEcards( Trigger.new );
+                setTestingSupplierCategory(Trigger.new);
+                setInsulinSupplierCategory(Trigger.new);
+                setPrimaryAddressIfBlank(Trigger.new);
+                setSecAddSameAsPrimAdd(Trigger.new);
+                setDiabaticProfile(Trigger.new);
+                //    setCGMHighValueCustomer(Trigger.new);
+                changeNameToCamelCase(Trigger.new);
+                optInVersionImpacts(Trigger.new);
+                setBirthDateText(Trigger.new);
+               
+                sendEmailtoRxRDisposition(Trigger.new);
+               
+               
+            }else{
+                setTestingSupplierCategory(Trigger.new);
+                setInsulinSupplierCategory(Trigger.new);
+                setPrimaryAddressIfBlank(Trigger.new);
+                setSecAddSameAsPrimAdd(Trigger.new);
+                setDiabaticProfile(Trigger.new);
+                //    setCGMHighValueCustomer(Trigger.new);
+                changeNameToCamelCase(Trigger.new);
+                optInVersionImpacts(Trigger.new);
+                setBirthDateText(Trigger.new);
+               
+                sendEmailtoRxRDisposition(Trigger.new);
+               
+            }
+           
+        }
+       
+       
+       
+    }
+   
+    /**
+*@description: To handle After Update trigger for Account
+*@return: void
+**/
+    public static void isAfterUpdate(){
+        List<Id> AccountIdList = new List<Id>();
+        if(!acntStopRecursionForInsert && !acntStopRecursionForUpdate)
+        {
+            acntStopRecursionForUpdate=true;
+           
+            updateAddressFields( trigger.new );
+            //Description:
+            //Start //Publishes ESL IPC consent platform events for Account Updates.Added By Lokesh on 19-May-2026
+           
+            ADC_DTP_ESL_IPC_Consent_Helper.publishEvents((List<Account>)Trigger.new,(Map<Id,Account>)Trigger.oldmap,false);
+            //Ended            
+           
+            Map<Id,Account> oldAccountMap = (Map<Id,Account>) trigger.oldMap;
+            for(SObject sObj : trigger.new){
+                Account ac=(Account)sObj;
+                System.debug('ac.PersonMobilePhone==>'+ac.PersonMobilePhone);
+                if((ac.SMSOptIn__pc == 'Opt-In (Unverified)' && (oldAccountMap.get(ac.Id).SMSOptIn__pc == '' || oldAccountMap.get(ac.Id).SMSOptIn__pc == 'Opt-Out')) || (ac.SMSOptIn__pc == 'Opt-Out' && oldAccountMap.get(ac.Id).SMSOptIn__pc != 'Opt-Out') || (ac.PersonMobilePhone != oldAccountMap.get(ac.Id).PersonMobilePhone)){
+                    AccountIdList.add(ac.Id);
+                }
+               
+            }
+            if(!AccountIdList.isEmpty() && userinfo.getFirstName() == 'Website1'){
+                System.debug('inside==111==>'+AccountIdList);
+                ADC_DTP_USERSFMCApiController.sendSMSOptinDetails(AccountIdList);
+            }
+            if(ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser())
+            {
+                //checkeFROrequest(trigger.new); // Commented for termination Automation
+                //checkeFROreissue(trigger.new); // Commented for termination Automation
+            }
+        }
+       
+       
+       
+    }
+   
+    /**
+*@description: To handle After Delete trigger for Account
+*@return: void
+**/
+    public static void isAfterDelete(){}
+   
+    // To update the Account Insurance Type Fields to Sync with OS by SF to SF. L-00245
+    Public static void updateInsuranceTypeFieldsConnection(list<Account> listAcc)
+    {
+        System.debug('listAcc === '+listAcc);
+        for(Account item : listAcc)
+        {
+            System.debug('item.InsuranceType__c::'+item.InsuranceType__c);
+            if(!string.isBlank(item.InsuranceType__c))
+            {
+                if(System.label.InsuranceTypePrivateOS.contains(item.InsuranceType__c))
+                {
+                    item.InsuranceType__pc = System.label.CommercialEmployerProvidedPrivate;
+                    item.InsuranceSubType__pc = item.InsuranceSubType__c;
+                }
+                else if(System.label.InsuranceTypeNoInsuranceOS.contains(item.InsuranceType__c))
+                {
+                    item.InsuranceType__pc = System.label.NoInsuranceCashPay;
+                    item.InsuranceSubType__pc = System.label.NoInsuranceCashPay;
+                }
+                else
+                {
+                    item.InsuranceType__pc = item.InsuranceType__c;
+                    item.InsuranceSubType__pc = item.InsuranceSubType__c;
+                }
+            }
+            else
+            {
+                item.InsuranceType__pc = '';
+                item.InsuranceSubType__pc = '';
+            }
+            item.InsuranceCompanyName__pc = item.InsuranceCompanyName__c;
+            if(string.isNotBlank(item.PreviousMeterCGMBrand__c)) // If Previous meter value comes blank from OS then it will not update in EC3.L-00277
+                item.PreviousMeterCGMBrand__pc = item.PreviousMeterCGMBrand__c;
+        }
+    }
+   
+    // To update the Account Insurance Type Fields to Sync with OS by SF to SF. L-00245
+    Public static void updateInsuranceTypeFieldsEC3User(list<Account> listAcc)
+    {
+        for(Account item : listAcc)
+        {
+            if(item.InsuranceType__pc == System.label.CommercialEmployerProvidedPrivate)
+            {
+                string[] arrInsuranceType = System.label.InsuranceTypePrivateOS.split(';');
+                item.InsuranceType__c = arrInsuranceType[1];
+                item.InsuranceSubType__c = item.InsuranceSubType__pc;
+            }
+            else if(item.InsuranceType__pc == System.label.NoInsuranceCashPay)
+            {
+                item.InsuranceType__c = System.label.InsuranceTypeNoInsuranceOS;
+                item.InsuranceSubType__c = System.label.NoInsuranceCashPay;
+            }
+            else
+            {
+                item.InsuranceType__c = item.InsuranceType__pc;
+                item.InsuranceSubType__c = item.InsuranceSubType__pc;
+            }
+            item.InsuranceCompanyName__c = item.InsuranceCompanyName__pc;
+            item.PreviousMeterCGMBrand__c = item.PreviousMeterCGMBrand__pc;
+        }
+    }
+   
+    /**
+*@description: To handle Before Delete trigger for Account
+*@return: void
+**/
+    public static void isBeforeDelete(){}
+   
+    public static void checkeFROrequest(list<Account> listAcc)
+    {
+        system.debug('listAcc test::'+listAcc);
+        if(listAcc != null)
+        {
+            for(Account acc : listAcc)
+            {
+                Long hours = 0;
+                //Long minutes = 0;
+                if(!Test.isRunningTest())
+                {
+                    if(trigger.isupdate)
+                    {
+                        Account oldAcc = (Account)Trigger.oldMap.get(acc.Id);
+                        // system.debug('oldAcc.lastmodifiedDate.getTime()::'+oldAcc.lastmodifiedDate.getTime());
+                        // system.debug('oldAcc.lastmodifiedDate::'+oldAcc.lastmodifiedDate);
+                        Long dt1Long = oldAcc.lastmodifiedDate.getTime();
+                        Long dt2Long = DateTime.now().getTime();
+                        Long milliseconds = dt2Long - dt1Long;
+                        Long seconds = milliseconds / 1000;
+                        Long minutes = seconds / 60;
+                        hours = minutes / 60;
+                        Long days = hours / 24;
+                        // system.debug('hours== '+hours);
+                        //system.debug('minutes== '+minutes);
+                    }
+                }
+                //acc.eFROStatusAuto__c = null;
+                if(acc.eFROStatusAuto__c == System.Label.EligibleAndNotOffered && ((acc.CreatedById == System.label.ConnectionUserId && hours >= Long.valueOf(System.label.eFROAutoHoursConnectionUser)) || (acc.CreatedById != System.label.ConnectionUserId && hours >= Long.valueOf(System.label.eFROModifiedByHours))))  
+                {
+                    if(!System.isFuture() && !System.isBatch())
+                        ADC_DTP_efroRequestCreate.efroeSampleCreate(System.label.eFROeCard, acc.id);
+                }
+            }
+        }
+    }
+   
+    public static void checkeFROreissue(list<Account> listAcc)
+    {
+        for(Account acc : listAcc)
+        {
+            if(!test.isRunningTest())
+            {
+                Account oldAcc = (Account)Trigger.oldMap.get(acc.Id);
+               
+                if((oldAcc.RequestType__pc != acc.RequestType__pc) && acc.RequestType__pc == 'eFRO Re-Issue')
+                {
+                    ADC_DTP_eFROReissue.eFROReissueRequest(acc.id);
+                }
+            }
+        }
+    }
+   
+    /**
+*@description: To handle After Insert trigger for Account
+*@param: List<Sobject> type Account
+*@return: void
+**/
+    public static void calculateAccountEligibiltyForEcards(List<Sobject> objList)
+    {
+       
+        ADC_Lib_DebugManager.push('Method :: calculateAccountEligibiltyForEcards');
+       
+        try{
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            //Map<String, eCardEligibilityListSetting__c> eCardEligibilityCheckMap = new Map<String, eCardEligibilityListSetting__c>();
+            Map<String, RxRetrievalEligibilitySetting__c> rxEligibilityCheckMap = new Map<String, RxRetrievalEligibilitySetting__c>();
+            Map<String,GenderCalculationListSetting__c> GenderCalculationListSettingMap = new Map<String, GenderCalculationListSetting__c>();
+            //eCardEligibilityCheckMap = customSetting.geteCardEligibilityListSetting();
+            rxEligibilityCheckMap = customSetting.getRxEligibilityListSetting();
+            GenderCalculationListSettingMap = customSetting.getGenderCalculationMap();
+            Map<String, ProgramEligibilitySetting__c> ProgramEligibilitySettingMap = customSetting.getProgramEligibilitySetting();
+           
+            List<Account> accountList=new List<Account>();
+            accountList = (List<Account>)objList;
+            system.debug('accountList::'+accountList);
+            Set<Id> accIdList = new Set<Id>();
+            Set<Id> personContactIdList = new Set<Id>();
+            Set<Id> personContactIdList1 = new Set<Id>();
+            System.debug('Set Id=== '+accIdList);
+            for(Account ac : accountList){
+                if(ac.Id!=null){
+                    accIdList.add(ac.Id);
+                }
+                System.debug('PersoncontactId==>'+ac.PersonContactId+'ac.FreeSensorOfferstatus__c==>'+ac.FreeSensorOfferstatus__c+'trigger.isupdate==>'+trigger.isupdate+'accIdList==>'+accIdList);
+                //System.debug('ac.FreeSensorOfferstatus__c==>'+ac.FreeSensorOfferstatus__c);
+                if(ac.PersonContactId !=null && ac.FreeSensorOfferstatus__c == System.Label.EnrolledANDRedeemed || ac.eSavingsEnrollmentStatus__c == System.Label.EnrolledANDRedeemed|| ac.FSL2EnrollmentStatus__c== System.Label.EnrolledANDRedeemed && ac.FSL2_Plus_Enrollment_Status__c== System.Label.EnrolledANDRedeemed && ac.FSL3EnrollmentStatus__c ==System.Label.EnrolledANDRedeemed && ac.FSL3_Plus_Enrollment_Status__c ==System.Label.EnrolledANDRedeemed && trigger.isupdate){
+                    System.debug('PersonContactId1======>'+ac.PersonContactId);
+                    personContactIdList.add(ac.PersonContactId);
+                }
+                if(ac.PersonContactId !=null && ac.eSavingsEnrollmentStatus__c == System.Label.EnrolledANDRedeemed|| ac.FSL2EnrollmentStatus__c== System.Label.EnrolledANDRedeemed && ac.FSL2_Plus_Enrollment_Status__c== System.Label.EnrolledANDRedeemed && ac.FSL3EnrollmentStatus__c == System.Label.EnrolledANDRedeemed && ac.FSL3_Plus_Enrollment_Status__c ==System.Label.EnrolledANDRedeemed && trigger.isupdate){
+                    System.debug('PersonContactId2======>'+ac.PersonContactId);
+                    personContactIdList1.add(ac.PersonContactId);
+                }
+            }
+           
+            // if(acc.FreeSensorOfferstatus__c == System.Label.EnrolledANDRedeemed && trigger.isupdate){
+            String cmpname1 = system.label.MyFreeStyle_Non_Redeemed_Campaign;
+            Campaign camp = [SELECT Id,name FROM Campaign WHERE Name LIKE : cmpname1 LIMIT 1];
+            System.debug('camp==>'+camp);
+            List<CampaignMember> camMemberList = [Select Id,Status,Redemption_Date__c from CampaignMember Where ContactId IN : personContactIdList AND campaignId=:camp.Id];
+           
+            for(CampaignMember c : camMemberList){
+                c.Status = 'eFSO Redeemed';
+                c.Redemption_Date__c = System.today();
+               
+            }
+            System.debug('camMemberList updated === '+camMemberList);
+            update camMemberList;
+           
+            /*  Campaign camp1 = [SELECT Id FROM Campaign WHERE Name= 'eSavings Non-Redeemed Campaign' LIMIT 1];
+System.debug('camp==>'+camp);
+List<CampaignMember> camMemberList1 = [Select Id,Status,Redemption_Date__c from CampaignMember Where ContactId IN : personContactIdList AND campaignId=:camp1.Id];
+
+for(CampaignMember c1 : camMemberList1){
+c1.Status = 'eSavings Redeemed';
+c1.Redemption_Date__c = System.today();
+}
+System.debug('camMemberList updated === '+camMemberList);
+update camMemberList1; */
+            //}
+            System.debug('Set Id=== '+accIdList);
+           
+            List<eCardFulfillmentRequest__c> relatedECardsList = new List<eCardFulfillmentRequest__c>();
+            if(accIdList.size()>0){
+                relatedECardsList = [SELECT id, Account__c, eCardType__c,Account__r.Product_Type__pc,eSavingCardType__c FROM eCardFulfillmentRequest__c WHERE Account__c in :accountList];
+            }
+           
+            system.debug('relatedECardsList::'+relatedECardsList);
+            List<HCPDMEPhysicalSample__c> relatedPhysicalSampleList = new List<HCPDMEPhysicalSample__c>();
+            relatedPhysicalSampleList = [SELECT id, ProviderType__c,Account__c FROM HCPDMEPhysicalSample__c WHERE Account__c in :accountList];
+           
+            List<eCardFulfillmentRequest__c> eCardRelatedToAccList = new List<eCardFulfillmentRequest__c>();
+            List<Rx_Request__c> relatedRxRequestsList = new List<Rx_Request__c>();
+            relatedRxRequestsList = [SELECT id, CustomerName__c FROM Rx_Request__c WHERE CustomerName__c in :accountList and IsBGMRxR__c = false];
+            List<Rx_Request__c> rxRelatedToAccList = new List<Rx_Request__c>();
+           
+           
+            System.Debug('accountList::'+accountList);
+            for(account acc : accountList){
+                if(acc.IsPersonAccount)
+                {
+                    eCardRelatedToAccList.clear();
+                    rxRelatedToAccList.clear();
+                    boolean hasEsample = false;
+                    boolean hasEsaving = false;
+                    boolean hasFSL2 = false;
+                    boolean hasFSL2Plus = false;
+                    boolean hasFSL2PlusDependent = false;
+                    boolean haseFRO = false;
+                    boolean haseFSV = false;
+                    boolean hasDay1FreeSensor = false;
+                    boolean hasFSL2Dependent = false;
+                    boolean hasFSL3 = false;
+                    boolean hasFSL3Dependent = false;
+                    boolean hasFSL3Plus = false;
+                    boolean hasFSL3PlusDependent = false;
+                   
+                    //boolean hasPhysicalSample = false;
+                   
+                    System.debug('acc.Age__pc::'+acc.Age__pc);
+                    Decimal age = acc.Age__pc;
+                   
+                   
+                    if(age != null && age<18 && acc.CustomerType__pc != 'Minor'){
+                        acc.EligibilitySelfCertification__c=System.Label.No;
+                    }
+                    //can be moved to flow
+                    if(acc.CustomerType__pc == 'Patient' || acc.CustomerType__pc == 'Caregiver' || acc.CustomerType__pc == 'Caregiver (minor)'){
+                        acc.SFMC_First_Name__pc = acc.FirstName;
+                        acc.SFMC_Last_Name__pc = acc.LastName;
+                    }
+                    if(acc.CustomerType__pc == 'Patient'){
+                        acc.RecordTypeid = userinfo.getProfileId() == System.Label.CS_Agent_T1_ProfileId ? System.Label.Person_Account_Tier1_RecordTypeId : System.Label.Person_Account_for_Patient_RecordTypeId;                      
+                    }
+                    //can be moved to flow
+                    if(age != null && age<18){
+                        acc.CustomerType__pc = 'Minor';
+                        acc.RecordTypeid = System.Label.Person_Account_for_Minor_RecordTypeId;
+                    }
+                    //can be moved to flow
+                    if(age != null && age>=18){
+                        acc.CustomerType__pc = 'Patient';
+                        acc.RecordTypeid = System.Label.Person_Account_for_Patient_RecordTypeId;
+                    }
+                    if(acc.CustomerType__pc == 'Minor' && acc.Caregiver_Age_Consent__c != 'Yes' && userinfo.getFirstName() != 'Website1' && userinfo.getFirstName() != 'ADC' && userinfo.getFirstName() != 'Connection'
+                       && userinfo.getFirstName() != 'Informatica'){
+                           acc.addError('Caregiver Age > 18 years consent should be Yes');
+                       }
+                    //Self Certification changes made by Erich 30-Sep-2022 for production issue relating to Marketing Opt-Outs from other Integration User updates
+                    system.debug('User Info '+userinfo.getFirstName());
+                    if(acc.CustomerType__pc == System.Label.AccountTypePatient && acc.EligibilitySelfCertification__c==System.Label.No && (userinfo.getFirstName() != 'Website1' && userinfo.getFirstName() != 'Connection' && userinfo.getLastName() != 'SFMC System' && userinfo.getLastName() !='Marketo' && userinfo.getLastName() != 'Integration'&& userinfo.getLastName() != 'Integration User'&& userinfo.getLastName() != 'InformaticaUnity'))
+                    {
+                        acc.MarketingOptIn__pc=System.Label.Opt_out;
+                        acc.OptInVersion__pc = System.Label.Opt_Out;
+                    }
+                   
+                    else if((acc.CustomerType__pc == 'Minor') && (acc.DependentSelfCertification__c==System.Label.No ||  acc.DependentSelfCertification__c==null) && (userinfo.getFirstName() != 'Website1' && userinfo.getFirstName() != 'Connection' && userinfo.getLastName() != 'SFMC System' && userinfo.getLastName() !='Marketo' && userinfo.getLastName() != 'Integration'&& userinfo.getLastName() != 'Integration User'&& userinfo.getLastName() != 'InformaticaUnity'))
+                    {
+                        acc.MarketingOptIn__pc=System.Label.Opt_out;
+                        acc.OptInVersion__pc = System.Label.Opt_Out;
+                    }
+                    //Added By Lokesh for efso MFS product intrest update Requested By Erich
+                   
+                   
+                    If(acc.InsuranceSubType__pc == 'Medicare')
+                    {
+                        //acc.Product_Interested__c = 'FreeStyle Libre 2 system';
+                    }
+                   
+                   
+                    //Added by Jagannath Nayak for IOS user requirement. 17/9/2021
+                    /*if(acc.Product_Interested__c == 'FreeStyle Libre 2 system' && acc.Are_you_IOS_user__pc == 'No' && acc.Are_you_IOS_user__pc != null){
+acc.Day1EmailCode__pc = '3B';
+}else if(acc.Product_Interested__c == 'FreeStyle Libre 14 day system'){
+acc.Day1EmailCode__pcsn = '3A';
+}
+else if(acc.Are_you_IOS_user__pc != null && acc.Are_you_IOS_user__pc == 'Yes'){
+acc.Day1EmailCode__pc = '3C';
+}*/
+                   
+                    //Code commented out by Erich for EC3 Defect regarding population of Email codes before eCard Assignment
+                    /*
+if(acc.Product_Interested__c == 'FreeStyle Libre 2 system' && acc.Age__pc > 4){
+acc.Day1EmailCode__pc = '4B';
+}
+//14 day and FSL2 reader has been retired
+else if(acc.Product_Interested__c == 'FreeStyle Libre 2 system' && acc.Are_you_IOS_user__pc == 'No' /*&& (acc.Age__pc > 4 && acc.Age__pc < 18))
+{
+acc.Day1EmailCode__pc = '4C';
+}
+else if(acc.Product_Interested__c == 'FreeStyle Libre 14 day system' && acc.Are_you_IOS_user__pc == 'No'){
+acc.Day1EmailCode__pc = '4A';
+}
+*/
+                   
+                   
+                    string patientState;
+                    string TestingSupplierCategory;
+                    string insuranceName;
+                    string insuranceType;
+                    boolean billingAddressCheck = false;
+                   
+                    if(acc.PersonMailingStreet == null || acc.PersonMailingStreet == '' ||
+                       acc.PersonMailingcity == null || acc.PersonMailingcity == '' ||
+                       acc.PersonMailingState == null || acc.PersonMailingState == '' ||
+                       acc.PersonMailingpostalcode == null || acc.PersonMailingpostalcode == '' ||
+                       acc.PersonMailingcountry == null || acc.PersonMailingcountry == '' ) billingAddressCheck = true;
+                   
+                    if(acc.InsuranceType__pc  != null && acc.InsuranceType__pc !='') insuranceType=acc.InsuranceType__pc;
+                    else insuranceType=System.Label.NA;
+                   
+                    if(acc.InsuranceCompanyName__pc  != null && acc.InsuranceCompanyName__pc !='') insuranceName=acc.InsuranceCompanyName__pc;
+                    else insuranceName=System.Label.NA;
+                   
+                    if(acc.personMailingstate  != null && acc.personMailingstate !='') patientState=acc.personMailingstate;
+                    else patientState=System.Label.NA;
+                   
+                    if(acc.TestingSupplierCategory__pc != null && acc.TestingSupplierCategory__pc!='') TestingSupplierCategory=acc.TestingSupplierCategory__pc;
+                    else TestingSupplierCategory=System.Label.NA;
+                    //Added by Lokesh Removed Products FSL2,FSL2+,FSL3 23-04-2026
+                    for(eCardFulfillmentRequest__c eC : relatedECardsList)
+                    {
+                        if(eC.Account__c == acc.id)
+                        {
+                            if(trigger.isupdate){
+                                String productType = ((Account)Trigger.oldMap.get(acc.id)).Product_Type__pc;
+                                System.debug('new === '+acc.Product_Type__pc+' Old === '+productType);
+                                eCardRelatedToAccList.add(eC);
+                                if(ec.eCardType__c == System.Label.eSavings_eSample){
+                                    hasEsample = true;
+                                    hasEsaving =true;
+                                }else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == '14 day'){
+                                    hasEsaving =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL2'){
+                                    hasFSL2 =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL2 Dependent'){
+                                    hasFSL2Dependent =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL2 Plus'){
+                                    hasFSL2Plus =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL2 Plus Dependent'){
+                                    hasFSL2PlusDependent =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSample){
+                                    hasEsample =true;
+                                }
+                                else if(ec.eCardType__c == System.Label.eFROeCard){
+                                    haseFRO = true;
+                                }
+                                else if(ec.eCardType__c == System.Label.eFSVeCard){
+                                    haseFSV = true;
+                                }
+                                else if(ec.eCardType__c == 'eFSO'){
+                                    hasDay1FreeSensor = true;
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL3'){
+                                    hasFSL3 =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL3 Dependent'){
+                                    hasFSL3Dependent =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL3 Plus'){
+                                    hasFSL3Plus =true;    
+                                }
+                                else if(ec.eCardType__c == System.Label.eSaving && ec.eSavingCardType__c == 'FSL3 Plus Dependent'){
+                                    hasFSL3PlusDependent =true;    
+                                }
+                            }
+                        }
+                    }
+                    if(userinfo.getFirstName() != System.label.InformaticaUserFirstName && userinfo.getLastName() != System.label.InformaticaUserLastName){
+                        for(Rx_Request__c RxRequestRec : relatedRxRequestsList)
+                        {
+                            if(RxRequestRec.CustomerName__c == acc.id)
+                            {
+                                rxRelatedToAccList.add(RxRequestRec);      
+                            }
+                        }
+                    }
+                   
+                   
+                    String eSavingsinEligibilityMsg = null;
+                    String day1inEligibilityMsg = null;
+                    String RxIneligibilityMsg = null;
+                    String eSampleIneligibilityMsg = null;
+                    String eSample14DayIneligibilityMsg = null;
+                   
+                    String eFSVIneligibilityMsg = null;
+                    System.debug('hasEsaving === '+hasEsaving);
+                    //Check for eSavingsEnrollmentStatus and eSavingEligibility
+                    if(!hasEsaving || trigger.isinsert){
+                        // System.debug('hasEsavinginside === '+hasEsaving);
+                        if(acc.LastName==null || acc.PersonBirthdate==null || billingAddressCheck || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null || acc.PersonEmail == null){
+                               acc.eSavingsEnrollmentStatus__c = System.Label.Unknown; // Unknow - Missing Information
+                               
+                               if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isInsert){
+                                   acc.eSavingsEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+                               }
+                               else if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isUpdate)
+                               {
+                                   Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                   if(oldAccount.eSavingsEnrollmentStatus__c != System.Label.Enrolled
+                                      && oldAccount.eSavingsEnrollmentStatus__c != System.Label.Declined)
+                                   {
+                                       acc.eSavingsEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+                                   }
+                               }
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> eSavinsgProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == System.Label.eSaving)
+                                {
+                                    eSavinsgProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eSavinsgProgramEligibilityList)==System.Label.True)
+                               || acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee)
+                            {
+                                acc.eSavingEligibility__c=true;
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.eSavingsEnrollmentStatus__c == System.Label.Unknown
+                                        || oldAccount.eSavingsEnrollmentStatus__c == System.Label.Ineligible ))
+                                    {
+                                        acc.eSavingsEnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.eSavingsEnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else
+                            {
+                                acc.eSavingEligibility__c=false;
+                               
+                                acc.eSavingsEnrollmentStatus__c=System.Label.Ineligible;
+                                // acc.eSavingsEnrollmentStatus__c = System.Label.Ineligible;
+                                //eSavingsinEligibilityMsg = ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eSavinsgProgramEligibilityList);
+                                //System.debug('eSavingsinEligibilityMsg ----------------- ' + eSavingsinEligibilityMsg);
+                            }
+                        }
+                    }
+                   
+                   
+                    //Check for eSavingsEnrollmentStatus and eSavingEligibility
+                    if(!haseFSV || trigger.isinsert)
+                    {
+                       
+                        if(acc.LastName==null || acc.PersonBirthdate==null || billingAddressCheck || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null || acc.PersonEmail == null)
+                        {
+                            acc.eSVPEnrollmentStatus__c = System.Label.Unknown;
+                           
+                            if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isInsert)
+                            {
+                                acc.eSVPEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+                            }
+                            else if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isUpdate)
+                            {
+                                Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                if(oldAccount.eSVPEnrollmentStatus__c != System.Label.Enrolled
+                                   && oldAccount.eSVPEnrollmentStatus__c != System.Label.Declined)
+                                {
+                                    acc.eSVPEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> eFSVProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == System.Label.eFSVeCard)
+                                {
+                                    eFSVProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eFSVProgramEligibilityList)==System.Label.True)
+                               || acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee)
+                            {
+                                System.debug('eFSVProgramEligibilityList::' + eFSVProgramEligibilityList);
+                                //acc.eSavingEligibility__c=true;
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.eSVPEnrollmentStatus__c == System.Label.Unknown
+                                        || oldAccount.eSVPEnrollmentStatus__c == System.Label.Ineligible ||
+                                        oldAccount.eSVPEnrollmentStatus__c == null))
+                                    {
+                                        acc.eSVPEnrollmentStatus__c = System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.eSVPEnrollmentStatus__c = System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else
+                            {
+                                //  acc.eSavingEligibility__c=false;
+                               
+                                acc.eSVPEnrollmentStatus__c = System.Label.Ineligible;
+                                //eFSVIneligibilityMsg = ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eFSVProgramEligibilityList);
+                                System.debug('eFSVIneligibilityMsg::' + eFSVIneligibilityMsg);
+                            }
+                           
+                            //eFSVIneligibilityMsg = ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eFSVProgramEligibilityList);
+                            System.debug('eFSVIneligibilityMsg1::' + eFSVIneligibilityMsg);
+                        }
+                       
+                        System.debug('eFSV::::'+acc.eSVPEnrollmentStatus__c);
+                    }
+                   
+                    //Check for eSampleEnrollmentStatus and eSampleEligibility
+                    if(!hasEsample || trigger.isinsert){
+                        /*if(String.isBlank(acc.PreviousMeterCGMBrand__pc)
+|| acc.PersonBirthdate== null
+|| acc.MarketingOptIn__pc == null)
+*/
+                        if(acc.LastName==null || acc.PersonBirthdate==null || billingAddressCheck || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null || acc.PersonEmail == null
+                           || acc.PreviousMeterCGMBrand__pc == null)
+                        {
+                            acc.eSampleEnrollmentStatus__c = System.Label.Unknown;
+                           
+                            if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isInsert)
+                            {
+                                acc.eSampleEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+                            }
+                            else if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isUpdate)
+                            {
+                                Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                if(oldAccount.eSampleEnrollmentStatus__c != System.Label.Enrolled
+                                   && oldAccount.eSampleEnrollmentStatus__c != System.Label.Declined)
+                                {
+                                    acc.eSampleEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> eSamplegProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == System.Label.eSample)
+                                {
+                                    eSamplegProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eSamplegProgramEligibilityList)==System.Label.True)
+                               || acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee)
+                            {
+                                acc.eSampleEligibility__c = true;
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.eSampleEnrollmentStatus__c == System.Label.Unknown
+                                        || oldAccount.eSampleEnrollmentStatus__c == System.Label.Ineligible ))
+                                    {
+                                        acc.eSampleEnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.eSampleEnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else
+                            {
+                                //eSampleIneligibilityMsg = ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eSamplegProgramEligibilityList);
+                                acc.eSampleEligibility__c = false;
+                                acc.eSampleEnrollmentStatus__c = System.Label.Ineligible;
+                            }
+                        }
+                    }
+                    if(acc.Day1ProgramStatus__c == System.Label.Enrolled && acc.Day1ProgramConsent__pc == System.Label.Opt_in && acc.Day_1_Sensor_Response__c != null && acc.Day_1_Sensor_Response_Date__c == null){
+                        acc.Day_1_Sensor_Response_Date__c = system.today();
+                    }
+                    //FSL2 Start
+                   
+                    if(trigger.isinsert || !hasFSL2){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL2EnrollmentStatus__c = System.Label.Unknown; // Unknow - Missing Information
+                               System.debug('Inside FSL2');
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> fsl2ProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == 'FSL2' && acc.CustomerType__pc== 'Patient')
+                                {
+                                    fsl2ProgramEligibilityList.add(eligibility);
+                                }else if(eligibility.ProgramType__c == 'FSL2Dependent' && acc.CustomerType__pc== 'Minor'){
+                                    fsl2ProgramEligibilityList.add(eligibility);
+                                }  
+                                /* if(eligibility.ProgramType__c == 'FSL2')
+{
+fsl2ProgramEligibilityList.add(eligibility);
+}*/
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, fsl2ProgramEligibilityList)==System.Label.True))
+                            {
+                                System.debug('Inside FSL2 Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.FSL2EnrollmentStatus__c == System.Label.Unknown
+                                        || oldAccount.FSL2EnrollmentStatus__c == System.Label.Ineligible || oldAccount.FSL2EnrollmentStatus__c == ''
+                                        || oldAccount.FSL2EnrollmentStatus__c == null))
+                                    {
+                                        acc.FSL2EnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL2EnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else{
+                                acc.FSL2EnrollmentStatus__c=System.Label.Ineligible;
+                               
+                                // acc.FSL2EnrollmentStatus__c = System.Label.Ineligible;
+                            }
+                        }
+                    }
+                   
+                    //FSL2 End
+                    //FSL2 dependent Start
+                   
+                    if(!hasFSL2Dependent || trigger.isinsert){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL2_Dependent_Enrollment_Status__c = System.Label.Unknown; // Unknow - Missing Information
+                               System.debug('Inside FSL2');
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> fsl2ProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == System.Label.FSL2Dependent)
+                                {
+                                    fsl2ProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, fsl2ProgramEligibilityList)==System.Label.True))
+                            {
+                                System.debug('Inside FSL2 Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.FSL2_Dependent_Enrollment_Status__c == System.Label.Unknown
+                                        || oldAccount.FSL2_Dependent_Enrollment_Status__c == System.Label.Ineligible || oldAccount.FSL2_Dependent_Enrollment_Status__c == ''
+                                        || oldAccount.FSL2_Dependent_Enrollment_Status__c == null))
+                                    {
+                                        acc.FSL2_Dependent_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL2_Dependent_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else{
+                                acc.FSL2_Dependent_Enrollment_Status__c = System.Label.Ineligible;
+                            }
+                        }
+                    }
+                   
+                    //FSL2 End
+                   
+                    //FSL2 Plus Patient Start
+                   
+                    if(trigger.isinsert || !hasFSL2Plus){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL2_Plus_Enrollment_Status__c = System.Label.Unknown; // Unknow - Missing Information
+                               System.debug('Inside FSL2 plus');
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> fsl2PlusProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == 'FSL2 Plus' && acc.CustomerType__pc== 'Patient')
+                                {
+                                    fsl2PlusProgramEligibilityList.add(eligibility);
+                                }
+                                else if(eligibility.ProgramType__c == 'FSL2 Plus Dependent' && acc.CustomerType__pc == 'Minor'){
+                                    fsl2PlusProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, fsl2PlusProgramEligibilityList)==System.Label.True))
+                            {
+                                System.debug('Inside FSL2 Plus Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.FSL2_Plus_Enrollment_Status__c == System.Label.Unknown
+                                        || oldAccount.FSL2_Plus_Enrollment_Status__c == System.Label.Ineligible || oldAccount.FSL2_Plus_Enrollment_Status__c == ''
+                                        || oldAccount.FSL2_Plus_Enrollment_Status__c == null))
+                                    {
+                                        acc.FSL2_Plus_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL2_Plus_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else{
+                                acc.FSL2_Plus_Enrollment_Status__c=System.Label.Ineligible;
+                               
+                            }
+                        }
+                    }
+                   
+                    //FSL2 Plus Patient End
+                   
+                   
+                    //Santhosh FSL2 Plus Dependent start
+                   
+                    if(!hasFSL2PlusDependent || trigger.isinsert){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL2_Plus_Enrollment_Status_Dependent__c = System.Label.Unknown; // Unknow - Missing Information
+                               System.debug('Inside FSL2');
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> fsl2PlusProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == System.Label.FSL2PlusDependent)
+                                {
+                                    fsl2PlusProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, fsl2PlusProgramEligibilityList)==System.Label.True))
+                            {
+                                System.debug('FSL2 Plus Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.FSL2_Plus_Enrollment_Status_Dependent__c == System.Label.Unknown
+                                        || oldAccount.FSL2_Plus_Enrollment_Status_Dependent__c == System.Label.Ineligible || oldAccount.FSL2_Plus_Enrollment_Status_Dependent__c == ''
+                                        || oldAccount.FSL2_Plus_Enrollment_Status_Dependent__c == null))
+                                    {
+                                        acc.FSL2_Plus_Enrollment_Status_Dependent__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL2_Plus_Enrollment_Status_Dependent__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else{
+                                acc.FSL2_Plus_Enrollment_Status_Dependent__c = System.Label.Ineligible;
+                            }
+                        }
+                    }
+                    // FSL2 Plus Dependent End
+                   
+                   
+                    //Added By Lokesh FSL3 Start 04/08/2023
+                   
+                    if(trigger.isinsert || !hasFSL3){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL3EnrollmentStatus__c   = System.Label.Unknown; // Unknow - Missing Information
+                               System.debug('Inside FSL3');
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> fsl3ProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == 'FSL3' && acc.CustomerType__pc== 'Patient')
+                                {
+                                    fsl3ProgramEligibilityList.add(eligibility);
+                                }else if(eligibility.ProgramType__c == 'FSL3 Dependent' && acc.CustomerType__pc== 'Minor'){
+                                    fsl3ProgramEligibilityList.add(eligibility);
+                                }  
+                               
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, fsl3ProgramEligibilityList)==System.Label.True))
+                            {
+                                System.debug('Lo FSL3 Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.FSL3EnrollmentStatus__c   == System.Label.Unknown
+                                        || oldAccount.FSL3EnrollmentStatus__c    == System.Label.Ineligible || oldAccount.FSL3EnrollmentStatus__c    == ''
+                                        || oldAccount.FSL3EnrollmentStatus__c     == null))
+                                    {
+                                        acc.FSL3EnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL3EnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else{
+                                acc.FSL3EnrollmentStatus__c=System.Label.Ineligible;
+                               
+                            }
+                        }
+                    }
+                   
+                    //Lokesh FSL3 End
+                   
+                    //Added By Lokesh FSL3 dependent Start
+                   
+                    if(!hasFSL3Dependent || trigger.isinsert){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL3_Dependent_Enrollment_Status__c = System.Label.Unknown; // Unknow - Missing Information
+                               System.debug('Inside FSL3');
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> fsl3ProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == System.Label.FSL3Dependent)
+                                {
+                                    fsl3ProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, fsl3ProgramEligibilityList)==System.Label.True))
+                            {
+                                System.debug('FSL3 Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.FSL3_Dependent_Enrollment_Status__c == System.Label.Unknown
+                                        || oldAccount.FSL3_Dependent_Enrollment_Status__c == System.Label.Ineligible || oldAccount.FSL3_Dependent_Enrollment_Status__c == ''
+                                        || oldAccount.FSL3_Dependent_Enrollment_Status__c == null))
+                                    {
+                                        acc.FSL3_Dependent_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL3_Dependent_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else{
+                                acc.FSL3_Dependent_Enrollment_Status__c = System.Label.Ineligible;
+                            }
+                        }
+                    }
+                   
+                    //Lokesh FSL3 dependent End
+                   
+                    //Santhosh FSL3 Plus Adult start
+                    if(trigger.isinsert || !hasFSL3Plus){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc==null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL3_Plus_Enrollment_Status__c = System.label.Unknown;
+                               system.debug('Inside FSL3 Plus');
+                           }
+                        else{
+                            List<ProgramEligibilitySetting__c> fsl3PlusProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values() )
+                            {
+                                if(eligibility.ProgramType__c == 'FSL3 Plus' && acc.CustomerType__pc == 'Patient'){
+                                    fsl3PlusProgramEligibilityList.add(eligibility);
+                                }
+                                else if(eligibility.ProgramType__c == 'FSL3 Plus Dependent' && acc.CustomerType__pc == 'Minor'){
+                                    fsl3PlusProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc,fsl3PlusProgramEligibilityList)==System.label.True))
+                            {
+                                system.debug('San FSL3 Plus Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldMap.get(acc.id);
+                                    if((oldAccount.FSL3_Plus_Enrollment_Status__c == System.Label.Unknown
+                                        || oldAccount.FSL3_Plus_Enrollment_Status__c == System.Label.Ineligible || oldAccount.FSL3_Plus_Enrollment_Status__c    == ''
+                                        || oldAccount.FSL3_Plus_Enrollment_Status__c == null))
+                                    {
+                                        acc.FSL3_Plus_Enrollment_Status__c =System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL3_Plus_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                }
+                               
+                            }
+                            else{
+                                acc.FSL3_Plus_Enrollment_Status__c=System.Label.Ineligible;
+                               
+                            }
+                           
+                        }
+                    }
+                    //Santhosh FSL3 Plus Adult End
+                   
+                    //Santhosh FSL3 Plus Dependent start
+                   
+                    if(!hasFSL3PlusDependent || trigger.isinsert){
+                        if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                               acc.FSL3_Plus_Dependent_Enrollment_Status__c = System.Label.Unknown; // Unknow - Missing Information
+                               System.debug('Inside FSL3');
+                           }
+                        else
+                        {
+                            List<ProgramEligibilitySetting__c> fsl3PlusProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                            for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                            {
+                                if(eligibility.ProgramType__c == System.Label.FSL3PlusDependent)
+                                {
+                                    fsl3PlusProgramEligibilityList.add(eligibility);
+                                }
+                            }
+                            if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, fsl3PlusProgramEligibilityList)==System.Label.True))
+                            {
+                                System.debug('FSL3 Criteria == ');
+                                if(Trigger.isUpdate){
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if((oldAccount.FSL3_Plus_Dependent_Enrollment_Status__c == System.Label.Unknown
+                                        || oldAccount.FSL3_Plus_Dependent_Enrollment_Status__c == System.Label.Ineligible || oldAccount.FSL3_Plus_Dependent_Enrollment_Status__c == ''
+                                        || oldAccount.FSL3_Plus_Dependent_Enrollment_Status__c == null))
+                                    {
+                                        acc.FSL3_Plus_Dependent_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else{
+                                    acc.FSL3_Plus_Dependent_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                }
+                            }
+                            else{
+                                acc.FSL3_Plus_Dependent_Enrollment_Status__c = System.Label.Ineligible;
+                            }
+                        }
+                    }
+                   
+                   
+                   
+                    //Added by Lokesh for updating consent date based on Acquisition program DATE:10-25-2022
+                    if(trigger.isupdate){
+                        List<Acquisition_ProgramList__c> Acquisition = Acquisition_ProgramList__c.getall().values();
+                        List<String> aquisProgram = new List<String>();
+                        system.debug('acqqqqqqqqqqq' + Acquisition);
+                        for( Acquisition_ProgramList__c ProgramList :Acquisition )
+                        {
+                            aquisProgram.add(string.valueof(ProgramList.Program_Name__c));
+                        }
+                        System.debug('aquisProgram==>'+aquisProgram);
+                        list<Account> listAcc1 = Trigger.new;
+                        Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                       
+                        For(Account acc2 : listAcc1)
+                        {
+                            System.debug('acc2.AcquisitionProgram__c==>'+acc2.AcquisitionProgram__c);
+                            If(acc2.Day1ProgramConsent__pc ==  'Opt-In' && ((acc2.Product_Interested__c != oldAccount.Product_Interested__c && acc.Product_Interested__c != '') ||
+                                                                            aquisProgram.contains(acc2.AcquisitionProgram__c) && acc2.AcquisitionProgram__pc != oldAccount.AcquisitionProgram__pc)) {
+                                                                                acc.Day_1_Program_Consent_Date__c = System.now();
+                                                                            }
+                        }      
+                    }
+                    //End
+                   
+                    //Check for Day 1 & free sensor offer
+                    if(!hasDay1FreeSensor || trigger.isinsert){
+                        if(acc.Day1ProgramStatus__c == System.Label.Enrolled && acc.Day1ProgramConsent__pc == System.Label.Opt_in){
+                            //acc.Eligibility_for_Marketo_Sync__pc = true;
+                            system.debug('UserInfo.getFirstName()'+UserInfo.getFirstName());
+                            //Removed by Erich due on 15-Jul-2022 to issue where Acquisition Program was overwriting existing values outside of MFS Enrollment and Website Enrollment updates
+                            //
+                            //if(UserInfo.getFirstName() !='Website1')
+                            //    acc.AcquisitionProgram__c = 'MyFreeStyle Program';
+                            //
+                            if(acc.Day_1_Program_Consent_Date__c==null || acc.MyFreeStyle_Program_Initial_Date__c == null) {
+                                acc.Day_1_Program_Consent_Date__c = System.now();
+                                acc.MyFreeStyle_Program_Initial_Date__c = System.now();
+                                acc.MyFreeStyle_Initial_Enrollment_Source__c = acc.Day1ProgramEnrollmentSource__pc;
+                            }
+                           
+                        }else{
+                            if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                               || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                                   acc.Day1ProgramStatus__c = System.Label.Unknown; // Unknow - Missing Information
+                                   acc.Day1ProgramConsent__pc = '';
+                                   
+                               }
+                            else
+                            {
+                                List<ProgramEligibilitySetting__c> day1ProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                                for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                                {
+                                    /* if(eligibility.ProgramType__c == System.Label.Day1)
+{
+day1ProgramEligibilityList.add(eligibility);
+}*/
+                                    system.debug('eligibility.ProgramType__c'+eligibility.ProgramType__c);
+                                    if(eligibility.ProgramType__c == System.Label.Day1 && acc.CustomerType__pc== 'Patient')
+                                    {
+                                        day1ProgramEligibilityList.add(eligibility);
+                                    }else if(eligibility.ProgramType__c == System.Label.Day1Minor && acc.CustomerType__pc== 'Minor'){
+                                        day1ProgramEligibilityList.add(eligibility);
+                                    }  
+                                    else if(eligibility.ProgramType__c == System.Label.Day1 && acc.CustomerType__pc!= 'Minor'){
+                                        day1ProgramEligibilityList.add(eligibility);
+                                    }
+                                }
+                                system.debug('day1ProgramEligibilityList'+day1ProgramEligibilityList);
+                               
+                                //system.debug('ADC_DTP_Util_Common.evaluateCriteriaForRecord'+ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, day1ProgramEligibilityList));
+                                if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, day1ProgramEligibilityList)==System.Label.True))
+                                {
+                                   
+                                    if(Trigger.isUpdate){
+                                       
+                                        Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                        if((oldAccount.Day1ProgramStatus__c == System.Label.Unknown
+                                            || oldAccount.Day1ProgramStatus__c == System.Label.Ineligible|| oldAccount.Day1ProgramStatus__c == ''
+                                            || oldAccount.Day1ProgramStatus__c == null))
+                                        {
+                                            acc.Day1ProgramStatus__c=System.Label.Eligible;
+                                        }
+                                        if(oldAccount.Day1ProgramStatus__c == System.Label.Enrolled && acc.Day1ProgramConsent__pc != System.Label.Opt_in
+                                           && oldAccount.Day1ProgramConsent__pc == System.Label.Opt_in){
+                                               acc.Day1ProgramConsent__pc = System.Label.Opt_in;
+                                           }
+                                    }
+                                    else{
+                                        if(acc.Day1ProgramConsent__pc == System.Label.Opt_in){
+                                            acc.Day1ProgramStatus__c=System.Label.Enrolled;
+                                            acc.Day_1_Program_Consent_Date__c = System.now();
+                                            acc.MyFreeStyle_Program_Initial_Date__c = System.now();
+                                            acc.Day1ProgramEnrollmentSource__pc = 'Consumer Relation Center';
+                                            acc.MyFreeStyle_Initial_Enrollment_Source__c = acc.Day1ProgramEnrollmentSource__pc;
+                                            acc.Day1ProgramConsent__pc = System.Label.Opt_in;
+                                            //acc.Eligibility_for_Marketo_Sync__pc = true;
+                                            system.debug('UserInfo.getFirstName()1111111111'+UserInfo.getFirstName());
+                                            if(UserInfo.getFirstName() !='Website1')
+                                                acc.AcquisitionProgram__c = 'MyFreeStyle Program';
+                                           
+                                        }
+                                        else{
+                                            acc.Day1ProgramStatus__c=System.Label.Eligible;
+                                        }
+                                    }
+                                   
+                                    if(acc.Day1ProgramStatus__c == System.Label.Eligible && acc.Day1ProgramConsent__pc == System.Label.Opt_in){
+                                        acc.Day1ProgramStatus__c = System.Label.Enrolled;
+                                        acc.Day_1_Program_Consent_Date__c = System.now();
+                                        acc.MyFreeStyle_Program_Initial_Date__c = System.now();
+                                        acc.Day1ProgramEnrollmentSource__pc = 'Consumer Relation Center';
+                                        acc.MyFreeStyle_Initial_Enrollment_Source__c = acc.Day1ProgramEnrollmentSource__pc;
+                                        acc.Day1ProgramConsent__pc = System.Label.Opt_in;
+                                        //acc.Eligibility_for_Marketo_Sync__pc = true;
+                                        Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                        if(UserInfo.getFirstName() !='Website1')
+                                            acc.AcquisitionProgram__c = 'MyFreeStyle Program';
+                                        /* if(acc.PreviousMeterCGMBrand__pc =='FreeStyle Libre system (14 day)'){
+acc.Day1EmailCode__pc = '1';
+}else if(acc.PreviousMeterCGMBrand__pc=='FreeStyle Libre 2 system'){
+acc.Day1EmailCode__pc = '2';
+}
+else{
+acc.Day1EmailCode__pc = '0';
+}*/
+                                    }
+                                }
+                                else
+                                {
+                                    //acc.eSavingEligibility__c=false;
+                                    acc.Day1ProgramConsent__pc = '';
+                                    acc.Day1ProgramStatus__c = System.Label.Ineligible;
+                                    acc.Day_1_Program_Consent_Date__c = null;
+                                }
+                            }
+                        }
+                       
+                        if(acc.FreeSensorOfferstatus__c !=System.Label.EnrolledandNotRedeemed){
+                            if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
+                               || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                                   acc.FreeSensorOfferstatus__c = System.Label.Unknown; // Unknow - Missing Information
+                               }else{
+                                   List<ProgramEligibilitySetting__c> FreeSensorOfferProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                                   for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                                   {
+                                       system.debug('acc.Product_Interested__c'+acc.Product_Interested__c);
+                                       system.debug('eligibility.ProgramType__c'+eligibility.ProgramType__c);
+                                       if(eligibility.ProgramType__c == System.Label.FreeSensorOffer && acc.Product_Interested__c == 'FreeStyle Libre 14 day system' ){
+                                           system.debug('FreeSensorOffer');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                           
+                                           // Add by Sandhya for the OCT-2025 Release start
+                                       }else if(eligibility.ProgramType__c == System.Label.FreeSensorOffer && acc.Product_Interested__c == 'FreeStyle Libre 2 system' && acc.CustomerType__pc == 'Patient'){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                           
+                                       }else if(eligibility.ProgramType__c == System.Label.FreeSensorOfferMinor && acc.Product_Interested__c == 'FreeStyle Libre 2 system' && acc.CustomerType__pc == 'Minor'){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       else if(eligibility.ProgramType__c == System.Label.FreeSensorOffer && acc.Product_Interested__c == 'FreeStyle Libre 3 system' && acc.CustomerType__pc == 'Patient' ){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       
+                                       else if(eligibility.ProgramType__c == System.Label.FreeSensorOfferMinor && acc.Product_Interested__c == 'FreeStyle Libre 3 system' && acc.CustomerType__pc == 'Minor'){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       
+                                       else if(eligibility.ProgramType__c == System.Label.FreeSensorOffer && acc.Product_Interested__c == 'FreeStyle Libre 2 Plus system' && acc.CustomerType__pc == 'Patient'){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                           
+                                       }else if(eligibility.ProgramType__c == System.Label.FreeSensorOfferMinor && acc.Product_Interested__c == 'FreeStyle Libre 2 Plus system' && acc.CustomerType__pc == 'Minor'){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       else if(eligibility.ProgramType__c == System.Label.FreeSensorOffer && acc.Product_Interested__c == 'FreeStyle Libre 3 Plus system' && acc.CustomerType__pc == 'Patient' && acc.InsuranceType__pc != 'Government' && acc.InsuranceSubType__pc != 'Medicare' ){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       
+                                       else if(eligibility.ProgramType__c == System.Label.FreeSensorOfferMinor && acc.Product_Interested__c == 'FreeStyle Libre 3 Plus system' && acc.CustomerType__pc == 'Minor' && acc.InsuranceType__pc != 'Government' && acc.InsuranceSubType__pc != 'Medicare' ){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       else if(eligibility.ProgramType__c == System.Label.FreeSensorOffer && acc.Product_Interested__c == 'FSL2 Plus' && acc.CustomerType__pc == 'Patient' ){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       
+                                       else if(eligibility.ProgramType__c == System.Label.FreeSensorOfferMinor && acc.Product_Interested__c == 'FSL2 Plus' && acc.CustomerType__pc == 'Minor'){
+                                           system.debug('FreeSensorOfferMinor');
+                                           FreeSensorOfferProgramEligibilityList.add(eligibility);
+                                       }
+                                       
+                                       //End
+                                   }
+                                   if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, FreeSensorOfferProgramEligibilityList)==System.Label.True))
+                                   {
+                                       
+                                       if(Trigger.isUpdate)
+                                       {
+                                           System.debug('acc.Day1ProgramStatus__c==>'+acc.Day1ProgramStatus__c);
+                                           System.debug('acc.Age__pc==>'+acc.Age__pc);
+                                           
+                                           Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                           System.debug('oldAccount.FreeSensorOfferstatus__c==>'+oldAccount.FreeSensorOfferstatus__c);
+                                           
+                                           if((oldAccount.FreeSensorOfferstatus__c == System.Label.Unknown
+                                               || oldAccount.FreeSensorOfferstatus__c == System.Label.Ineligible)|| oldAccount.FreeSensorOfferstatus__c == ''
+                                              || oldAccount.FreeSensorOfferstatus__c == null)
+                                           {
+                                               System.debug('acc.Day1ProgramStatus__cIF==>'+acc.Day1ProgramStatus__c);
+                                               System.debug('acc.Age__pcIF==>'+acc.Age__pc);
+                                               if(acc.Day1ProgramStatus__c=='Enrolled' && acc.Product_Interested__c != 'FreeStyle Libre 14 day system' && acc.Age__pc > 4){
+                                                   acc.FreeSensorOfferstatus__c=System.Label.EligibleAndNotOffered;
+                                               }
+                                               else if(acc.Day1ProgramStatus__c=='Enrolled' && acc.Product_Interested__c == 'FreeStyle Libre 14 day system')
+                                               {
+                                                   acc.FreeSensorOfferstatus__c=System.Label.Ineligible;
+                                                   acc.Day1ProgramConsent__pc = 'Opt-Out';
+                                               }
+                                               else{
+                                                   acc.FreeSensorOfferstatus__c=System.Label.Ineligible;
+                                               }
+                                               
+                                           }
+                                           else
+                                           {
+                                               System.debug('acc.Day1ProgramStatus__cELSE==>'+acc.Day1ProgramStatus__c);
+                                               System.debug('acc.Age__pcELSE==>'+acc.Age__pc);
+                                               if(acc.Day1ProgramStatus__c=='Enrolled' && acc.Product_Interested__c != 'FreeStyle Libre 14 day system' && acc.Age__pc > 4){
+                                                   acc.FreeSensorOfferstatus__c=System.Label.EligibleAndNotOffered;
+                                                   acc.Day1ProgramConsent__pc = 'Opt-In';
+                                               }
+                                               else if(acc.Day1ProgramStatus__c=='Enrolled' && acc.Product_Interested__c == 'FreeStyle Libre 14 day system')
+                                               {
+                                                   acc.FreeSensorOfferstatus__c=System.Label.Ineligible;
+                                                   acc.Day1ProgramConsent__pc = 'Opt-Out';
+                                               }
+                                               else
+                                               {
+                                                   acc.FreeSensorOfferstatus__c=System.Label.Ineligible;  
+                                               }
+                                           }
+                                       }
+                                       else{
+                                           System.debug('acc.Day1ProgramStatus__cElse222==>'+acc.Day1ProgramStatus__c);
+                                           //System.debug('acc.Are_you_IOS_user__pcElse222==>'+acc.Are_you_IOS_user__pc);
+                                           System.debug('acc.Age__pcElse222==>'+acc.Age__pc);
+                                           if(acc.Day1ProgramStatus__c=='Enrolled' && acc.Product_Interested__c != 'FreeStyle Libre 14 day system'&& acc.Age__pc > 4){
+                                               acc.FreeSensorOfferstatus__c=System.Label.EligibleAndNotOffered;
+                                               acc.Day1ProgramConsent__pc = 'Opt-In';
+                                           }
+                                           else if(acc.Day1ProgramStatus__c=='Enrolled' && acc.Product_Interested__c == 'FreeStyle Libre 14 day system')
+                                           {
+                                               acc.FreeSensorOfferstatus__c=System.Label.Ineligible;
+                                               acc.Day1ProgramConsent__pc = 'Opt-Out';
+                                           }
+                                           else
+                                           {
+                                               acc.FreeSensorOfferstatus__c=System.Label.Ineligible;
+                                           }
+                                           
+                                       }
+                                       
+                                   }else{
+                                       acc.FreeSensorOfferstatus__c = System.Label.Ineligible;
+                                   }
+                               }
+                        }
+                    }
+                   
+                    // Added by sandhya 7/13/2026--- Eligibility check
+Account efsoPriorAccount = Trigger.isUpdate ? (Account)Trigger.oldMap.get(acc.Id) : null;
+
+ADC_DTP_UFP_EFSOEligibilityService.Result efsoResult =ADC_DTP_UFP_EFSOEligibilityService.evaluate(acc,efsoPriorAccount);
+acc.FreeSensorOfferstatus__c = efsoResult.status;
+                    //ended by sandhya 7/13/2026
+                    // Home Activation Start
+                    if((Trigger.isInsert || Trigger.isUpdate)){
+                        if(acc.homeActivationStatus__c != System.Label.Enrolled){
+                            {
+                                List<ProgramEligibilitySetting__c> homeActivationProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                                /*for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+{
+if(eligibility.ProgramType__c == 'HomeActivation')
+{
+//homeActivationProgramEligibilityList.add(eligibility);
+}
+}*/
+                                if(acc.Home_Activation_Referral__pc != null){
+                                    /*if(acc.Home_Activation_Referral__pc == 'Edgepark'){
+acc.Partner_URL__c = System.Label.EdgeparkURL;
+}
+if(acc.Home_Activation_Referral__pc == 'Byram'){
+acc.Partner_URL__c = System.Label.ByramURL;
+}
+if(acc.Home_Activation_Referral__pc == 'Walgreens'){
+acc.Partner_URL__c = System.Label.WalgreensURL;
+}*/
+                                }
+                                else{
+                                    acc.Partner_URL__c = '';
+                                }
+                               
+                                if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, homeActivationProgramEligibilityList)==System.Label.True))
+                                {
+                                    system.debug('HIIIII>>>>>');
+                                    if(acc.HomeDeliveryConsent__pc == System.Label.Opt_in){
+                                        /*if(acc.Home_Activation_Referral__pc != null){
+
+acc.homeActivationStatus__c = System.Label.Enrolled;
+acc.AcquisitionProgram__c = System.Label.HomeActivationAquProgram;
+acc.Delivery_Option__pc = 'Home Delivery';
+acc.Consent_Date__pc = System.now();
+}
+else{
+acc.addError('Home Supplier is not provided for Home Delivery consent');
+}*/
+                                    }
+                                    else{
+                                        acc.homeActivationStatus__c = System.Label.Eligible;
+                                        acc.Delivery_Option__pc = '';
+                                        acc.Consent_Date__pc = null;                        
+                                    }                              
+                                }
+                                else
+                                {
+                                    //System.debug('Inside Missing');
+                                    //System.debug('Age === '+acc.Age__pc+' Mar == '+acc.MarketingOptIn__pc+' InsType == '+ acc.InsuranceType__pc+' Subtype= == '+acc.InsuranceSubType__pc);
+                                    /* if(acc.Age__pc == null || acc.MarketingOptIn__pc == null || acc.InsuranceType__pc == null){
+System.debug('Inside  == Missing');
+acc.homeActivationStatus__c = System.Label.Unknown;
+}else{
+acc.homeActivationStatus__c = System.Label.Ineligible;
+}
+
+acc.HomeDeliveryConsent__pc = '';
+acc.Consent_Date__pc = null;*/
+                                    // eSavingsinEligibilityMsg = ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, homeActivationProgramEligibilityList);
+                                    //System.debug('eSavingsinEligibilityMsg ----------------- ' + eSavingsinEligibilityMsg);
+                                }
+                            }
+                            /*acc.homeActivationStatus__c = System.Label.Enrolled;
+if(acc.Consent_Date__pc==null){
+acc.Consent_Date__pc = System.now();
+}
+
+acc.Eligibility_for_Marketo_Sync__pc = true;
+acc.HomeDeliveryConsent__pc = System.Label.Opt_in;
+if(acc.Home_Activation_Referral__pc == 'Edgepark'){
+acc.Partner_URL__c = System.Label.EdgeparkURL;
+}
+else if(acc.Home_Activation_Referral__pc == 'Byram'){
+acc.Partner_URL__c = System.Label.ByramURL;
+}
+else if(acc.Home_Activation_Referral__pc == 'Walgreens'){
+acc.Partner_URL__c = System.Label.WalgreensURL;
+}
+else{
+if(Trigger.isUpdate){
+Account temp = (Account)Trigger.oldMap.get(acc.Id);
+System.debug(temp.Home_Activation_Referral__pc);
+if(temp.Home_Activation_Referral__pc !=null){
+acc.Home_Activation_Referral__pc = temp.Home_Activation_Referral__pc;
+}else{
+//acc.addError('Home Supplier can not be blank once it is enrolled');
+}
+}else{
+//acc.addError('Home Supplier can not be blank once it is enrolled');
+}
+
+}
+if(acc.Delivery_Option__pc == null || acc.Delivery_Option__pc==''){
+acc.Delivery_Option__pc = 'Home Delivery';
+acc.AcquisitionProgram__c = System.Label.HomeActivationAquProgram;
+}*/
+                           
+                        }
+                       
+                        System.debug('Final Acc == '+acc);
+                        System.debug('Final Status == '+acc.homeActivationStatus__c);
+                    }
+                    // Home Activation End
+                   
+                    if(!haseFRO || trigger.isinsert)
+                    { // acc.PersonBirthdate==null ||
+                        system.debug('acc.MarketingOptIn__pc::'+acc.MarketingOptIn__pc);  
+                        system.debug('acc.eFROStatusAuto__c::'+acc.eFROStatusAuto__c);  
+                       
+                        if(acc.LastName==null ||  billingAddressCheck || acc.InsuranceType__pc == null
+                           || acc.Gender__pc == null || acc.MarketingOptIn__pc == null || acc.PersonEmail == null){
+                               acc.X14_Day_eSample_Enrollment_Status__c = System.Label.Unknown;
+                               if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && Trigger.isInsert) {
+                                   if(acc.MarketingOptIn__pc==System.Label.Opt_in){
+                                       acc.X14_Day_eSample_Enrollment_Status__c =System.Label.EligibleAndNotOffered;
+                                   }
+                               } else if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && Trigger.isUpdate){
+                                   Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                   if(oldAccount.X14_Day_eSample_Enrollment_Status__c != System.Label.Enrolled
+                                      && oldAccount.X14_Day_eSample_Enrollment_Status__c != System.Label.Declined
+                                      && acc.MarketingOptIn__pc==System.Label.Opt_in) {
+                                          acc.X14_Day_eSample_Enrollment_Status__c =System.Label.EligibleAndNotOffered;
+                                      }
+                               }
+                           }else{  
+                               List<ProgramEligibilitySetting__c> eSampleg14DayProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+                               for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values()){
+                                   if(eligibility.ProgramType__c == System.Label.eSample14ReaderCard) {
+                                       eSampleg14DayProgramEligibilityList.add(eligibility);
+                                   }
+                               }
+                               if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eSampleg14DayProgramEligibilityList)==System.Label.True)
+                                  || acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee){
+                                      acc.eSample14DayEligibility__c = true;
+                                      if(Trigger.isUpdate){
+                                          Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                          if((oldAccount.X14_Day_eSample_Enrollment_Status__c == System.Label.Unknown
+                                              || oldAccount.X14_Day_eSample_Enrollment_Status__c == System.Label.Ineligible
+                                              || oldAccount.X14_Day_eSample_Enrollment_Status__c == null ||
+                                              oldAccount.X14_Day_eSample_Enrollment_Status__c == '')){
+                                                  acc.X14_Day_eSample_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                              }
+                                      }else{
+                                          acc.X14_Day_eSample_Enrollment_Status__c=System.Label.EligibleAndNotOffered;
+                                      }
+                                  }else{
+                                      //eSample14DayIneligibilityMsg = ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eSampleg14DayProgramEligibilityList);
+                                      acc.eSample14DayEligibility__c = false;
+                                      acc.X14_Day_eSample_Enrollment_Status__c = System.Label.Ineligible;
+                                  }
+                           }
+                        if((acc.eFROStatusAuto__c != System.label.Not_Eligible_Due_to_MarketingOptOut) || (acc.eFROStatusAuto__c == System.label.Not_Eligible_Due_to_MarketingOptOut && acc.MarketingOptIn__pc=='Opt-In'))
+                        {
+                            if(acc.LastName==null ||  billingAddressCheck || acc.InsuranceType__pc == null
+                               || acc.MarketingOptIn__pc == null || acc.PersonEmail == null //(acc.Gender__pc == null && !ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser())
+                               || acc.PreviousMeterCGMBrand__pc == null)
+                            {
+                                acc.eFROStatusAuto__c = System.Label.Unknown;
+                               
+                                if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && Trigger.isInsert)
+                                {
+                                    acc.eFROStatusAuto__c = System.Label.EligibleAndNotOffered;
+                                }
+                                else if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && Trigger.isUpdate)
+                                {
+                                    Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                    if(oldAccount.eFROStatusAuto__c != System.Label.Enrolled
+                                       && oldAccount.eFROStatusAuto__c != System.Label.Declined)
+                                    {
+                                        acc.eFROStatusAuto__c =System.Label.EligibleAndNotOffered;
+                                    }
+                                   
+                                }
+                            }
+                            else
+                            {    
+                                List<ProgramEligibilitySetting__c> eSampleg14DayProgramEligibilityListAuto =new List<ProgramEligibilitySetting__c>();
+                                for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+                                {
+                                    if(eligibility.ProgramType__c == System.Label.eFROAuto)
+                                    {
+                                        eSampleg14DayProgramEligibilityListAuto.add(eligibility);
+                                    }
+                                }
+                                //  for auto operation
+                                if(((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, eSampleg14DayProgramEligibilityListAuto)==System.Label.True)
+                                    || acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee)) //&& (acc.eFROStatusAuto__c == System.label.Not_Eligible_Due_to_MarketingOptOut && acc.MarketingOptIn__pc == 'Opt-In')
+                                {
+                                    //acc.eSample14DayEligibility__c = true;
+                                    if(Trigger.isUpdate){
+                                        Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+                                       
+                                        if((oldAccount.eFROStatusAuto__c == System.Label.Unknown
+                                            || oldAccount.eFROStatusAuto__c == System.Label.Ineligible
+                                            || oldAccount.eFROStatusAuto__c == System.label.Not_Eligible_Due_to_MarketingOptOut))
+                                        {
+                                            acc.eFROStatusAuto__c=System.Label.EligibleAndNotOffered;
+                                        }
+                                       
+                                    }
+                                    else{
+                                        acc.eFROStatusAuto__c=System.Label.EligibleAndNotOffered;
+                                    }
+                                }
+                                else
+                                {
+                                    acc.eFROStatusAuto__c = System.Label.Ineligible;
+                                }
+                            }
+                        }
+                       
+                        //System.debug('mapAccountHistory::'+mapAccountHistory);
+                        // Check eFRO Auto Eligibility on the basis of Marketing Optin History
+                        /* if(mapAccountHistory.size() > 0) //&& acc.CreatedById == System.label.ConnectionUserId
+{
+System.debug('acc.id::'+acc.id);
+System.debug('mapAccountHistory.get(acc.id)::'+mapAccountHistory.get(acc.id));
+AccountHistory accHistory = mapAccountHistory.get(acc.id);
+System.debug('accHistory::'+accHistory);
+if(accHistory != null)
+{
+System.debug('accHistory.OldValue::'+accHistory.OldValue);
+System.debug('accHistory.NewValue::'+accHistory.NewValue);
+if(accHistory.OldValue == 'Opt-In' && accHistory.NewValue == 'Opt-Out')
+{
+acc.eFROStatusAuto__c = System.Label.Unknown;
+acc.OptInVersion__pc = 'No Communication';
+System.debug('acc.eFROStatusAuto__c::'+acc.eFROStatusAuto__c);
+System.debug('acc.OptInVersion__pc::'+acc.OptInVersion__pc);
+}
+}
+} */
+                    }
+                   
+                    // Check ends for eSample 14Day eCard
+                   
+                   
+                    if(rxRelatedToAccList.isEmpty() || Trigger.isInsert)
+                    {
+                        //Check for Rx Retrival Eligiblity
+                        if(acc.PersonBirthdate == null || String.isBlank(acc.InsuranceType__pc) || acc.MarketingOptIn__pc == null || acc.RxRetrievalOptIn__pc == null
+                           || acc.LastName == null || acc.Gender__pc == null || acc.PersonEmail == null) {  
+                               /* acc.RxEnrollmentStatus__c = System.Label.Unknown;
+if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isInsert)
+{
+acc.RxEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+}
+else if(acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee && acc.MarketingOptIn__pc==System.Label.Opt_in && Trigger.isUpdate)
+{
+Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+if(oldAccount.RxEnrollmentStatus__c != System.Label.Enrolled
+&& oldAccount.RxEnrollmentStatus__c != System.Label.Declined)
+{
+acc.RxEnrollmentStatus__c =System.Label.EligibleAndNotOffered;
+}
+}*/
+                           }
+                        else
+                        {/*
+
+list<string> rxNotApplicableInsuraceTypesList = new list<string>();
+list<string> rxNotApplicableInsuraceNamesList = new list<string>();
+map<string,string> rxNotApplicableInsuraceMap = new map<string,string>();
+map<string,string> rxNotApplicableInsuraceNameMap = new map<string,string>();
+if(rxEligibilityCheckMap.get(System.Label.Rx_Retrieval).Not_Applicable_Insurance_Type__c != null)
+rxNotApplicableInsuraceTypesList = rxEligibilityCheckMap.get(System.Label.Rx_Retrieval).Not_Applicable_Insurance_Type__c.split(';');
+
+for(string insuraceRec : rxNotApplicableInsuraceTypesList){
+rxNotApplicableInsuraceMap.put(insuraceRec,insuraceRec);
+}
+
+if(rxEligibilityCheckMap.get(System.Label.Rx_Retrieval).NotEligibleInsuranceName__c != null)
+rxNotApplicableInsuraceNamesList = rxEligibilityCheckMap.get(System.Label.Rx_Retrieval).NotEligibleInsuranceName__c.split(';');
+
+for(string insuraceNameRec : rxNotApplicableInsuraceNamesList){
+rxNotApplicableInsuraceNameMap.put(insuraceNameRec,insuraceNameRec);
+}
+
+List<ProgramEligibilitySetting__c> RxRProgramEligibilityList = new List<ProgramEligibilitySetting__c>();
+for(ProgramEligibilitySetting__c eligibility : ProgramEligibilitySettingMap.values())
+{
+if(eligibility.ProgramType__c == System.Label.Rx)
+{
+RxRProgramEligibilityList.add(eligibility);
+}
+}
+if((ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, RxRProgramEligibilityList) == System.Label.True)
+|| acc.CustomerType__pc == System.Label.AccountTypeAbbottEmployee)
+{
+if(Trigger.isUpdate)
+{
+Account oldAccount = (Account)Trigger.oldmap.get(acc.id);
+if((oldAccount.RxEnrollmentStatus__c == System.Label.Unknown
+|| oldAccount.RxEnrollmentStatus__c == System.Label.Ineligible ))
+{
+acc.RxEnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+}
+
+}
+else{
+acc.RxEnrollmentStatus__c=System.Label.EligibleAndNotOffered;
+}
+}else{
+RxIneligibilityMsg = ADC_DTP_Util_Common.evaluateCriteriaForRecord(acc, RxRProgramEligibilityList);
+acc.RxEnrollmentStatus__c=System.Label.Ineligible;
+}*/
+                        }
+                    }
+                }
+               
+                else
+                {
+                    acc.eSampleEligibility__c = false;
+                    acc.eSavingEligibility__c = false;
+                }
+               
+                if(GenderCalculationListSettingMap.size()>0){
+                    for(string genderSalutationList : GenderCalculationListSettingMap.keyset()){
+                        for(string salutatioRec : genderSalutationList.split(';')){
+                            if(acc.Salutation != null && acc.Salutation != '' && acc.Salutation == salutatioRec){
+                                acc.Gender__pc = GenderCalculationListSettingMap.get(genderSalutationList).Gender__c;
+                               
+                                break;
+                            }
+                        }
+                    }
+                }
+               
+            }
+            string cmpname = system.label.eSavings_Non_Redeemed_Campaign;
+            Campaign camp1 = [SELECT Id,name FROM Campaign WHERE Name LIKE : cmpname LIMIT 1];
+            System.debug('camp==>'+camp);
+            List<CampaignMember> camMemberList1 = [Select Id,Status,Redemption_Date__c from CampaignMember Where ContactId IN : personContactIdList AND campaignId=:camp1.Id];
+           
+            for(CampaignMember c1 : camMemberList1){
+                c1.Status = 'eSavings Redeemed';
+                c1.Redemption_Date__c = System.today();
+            }
+            System.debug('camMemberList updated === '+camMemberList);
+            update camMemberList1;
+        }catch(exception ex){
+           
+            ADC_Lib_DebugManager.debugException(ex,
+                                                ADC_Lib_LogCategories.APPLICATION_EC3,  
+                                                ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+        }
+       
+    }//END METHODS
+   
+    /**
+*@description: To handle After Insert trigger for Account
+*@param: List<Sobject> type Account
+*@return: void
+**/
+    /* private static void pushToPartnerNetwork(List<Account> objList){
+ADC_Lib_DebugManager.push('Method :: pushToPartnerNetwork');
+List<PartnerNetworkRecordConnection> partnerRecordList = new List<PartnerNetworkRecordConnection>();
+List<account> acctsList = new List<account>();
+for(Account acc : objList)
+{
+acctsList.add(acc);
+}
+
+partnerRecordList = ADC_DTP_Util_PartnerNetworkRecordHelper.getPartnerNetworkRecordConnection(acctsList, Account.getSObjectType());
+try
+{
+if(!partnerRecordList.isEmpty() && !test.isRunningTest()) insert partnerRecordList;
+}
+
+catch(exception ex)
+{
+ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);
+ADC_Lib_DebugManager.popAll();
+}
+
+}//END METHODS
+*/
+    @TestVisible
+    private static void pushtoPartnerRecordStaging(List<Account> objList){
+        ADC_Lib_DebugManager.push('Method :: pushtoPartnerRecordStaging');
+        try
+        {
+            list<PartnerRecordStaging__c> listPartnerRecordStaging = new list<PartnerRecordStaging__c>();
+            List<PartnerNetworkConnection> partnerNetConList = [Select id from PartnerNetworkConnection where connectionStatus = 'Accepted' AND
+                                                                connectionName = :CONNECTION_NAME];
+            System.debug('partnerNetConList:::'+partnerNetConList);
+            for(Account acc : objList)
+            {
+                if(acc.ConnectionReceivedId == null && acc.IsPersonAccount)
+                {
+                    PartnerRecordStaging__c obj = new PartnerRecordStaging__c();
+                    obj.ConnectionID__c = partnerNetConList[0].id;
+                    obj.RecordID__c = acc.Id;
+                    obj.RecordObject__c = 'Account';
+                    listPartnerRecordStaging.add(obj);
+                }
+                //To check the Account whether it's newly created from OS or not.
+                //mapLastModifiedDate.put(acc.id, acc.lastModifiedDate);
+            }
+            System.debug('listPartnerRecordStaging::'+listPartnerRecordStaging);
+            //insert listPartnerRecordStaging;
+            System.debug('listPartnerRecordStaging:::'+listPartnerRecordStaging);
+        }
+        catch(Exception ex)
+        {
+            System.debug('ex::'+ex);
+            ADC_Lib_DebugManager.debugException(ex,
+                                                ADC_Lib_LogCategories.APPLICATION_EC3,  
+                                                ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+    /*  private static void setMarketingOptinValues(List<Account> objList, Map<Id,sObject> oldsObjMap)
+{
+ADC_Lib_DebugManager.push('Method :: pushtoPartnerRecordStaging');
+
+for(Account acc : objList)
+{
+System.debug('acc.MarketingOptInChk__pc::'+acc.MarketingOptInChk__pc);
+System.debug('acc.MarketingOptOut__pc::'+acc.MarketingOptOut__pc);
+
+if(acc.MarketingOptInChk__pc)
+{
+acc.MarketingOptIn__pc  = System.Label.Opt_In;
+acc.OptInVersion__pc = System.Label.OptInVersionEmailAndCall;
+acc.EligibilitySelfCertification__c = System.label.Yes;  
+}
+
+if(oldsObjMap != null)
+{
+Account accOld = (Account)oldsObjMap.get(acc.Id);
+if(acc.MarketingOptInChk__pc == false && (accOld.MarketingOptIn__pc == System.Label.Opt_In))
+{
+acc.MarketingOptIn__pc  = System.Label.Opt_In;
+acc.OptInVersion__pc = System.Label.OptInVersionEmailAndCall;
+acc.EligibilitySelfCertification__c = System.label.Yes;
+acc.MarketingOptOut__pc = false;
+acc.MarketingOptInChk__pc = true;
+}
+}
+
+}
+}*/
+   
+    /**
+*@description: To handle After Update trigger for Account related list address
+*@param: List<Sobject> type Account
+*@return: void
+**/
+    @TestVisible
+    private static void updateAddressFields(List<Sobject> objList)
+    {
+       
+        ADC_Lib_DebugManager.push('Method :: updateAddressFields');
+       
+        try{
+           
+            List<Address__c> addrList = [SELECT Id, Account__c, Name, City__c, Country__c, AddressType__c, StateProvince__c
+                                         ,Street__c, ZipPostalCode__c, IsPrimary__c
+                                         FROM Address__c
+                                         WHERE AddressType__c =:System.Label.PrimaryAddress AND Account__c IN :Trigger.newMap.keySet()];
+           
+            for (Address__c add: addrList)
+               
+            {
+                addressByAccountMap.put(add.Account__c, add);
+            }
+           
+            for (Account account:(List<Account>) Trigger.new)
+            {
+                if(account.IsPersonAccount){
+                    // old records are available only in update call
+                   
+                    Account old = (Account)Trigger.oldMap.get(Account.id);
+                   
+                    Boolean isPrimaryAddressChanged = false;
+                    isPrimaryAddressChanged =(account.PersonMailingCity != old.PersonMailingCity
+                                              || account.PersonMailingCountry != old.PersonMailingCountry
+                                              || account.PersonMailingState  != old.PersonMailingState
+                                              || account.PersonMailingStreet != old.PersonMailingStreet
+                                              || account.PersonMailingPostalCode != old.PersonMailingPostalCode) ? true : false;
+                   
+                    Boolean isPrimaryAddressBlank  = false;
+                    isPrimaryAddressBlank = (String.isBlank(account.PersonMailingCity)
+                                             && String.isBlank(account.PersonMailingCountry)
+                                             && String.isBlank(account.PersonMailingState)
+                                             && String.isBlank(account.PersonMailingStreet)
+                                             && String.isBlank(account.PersonMailingPostalCode)) ? true : false;  
+                   
+                    if (isPrimaryAddressChanged && addressByAccountMap.containsKey(account.Id))
+                    {
+                        // get existing address if exist
+                        Address__c relatedaddr = addressByAccountMap.get(account.Id);
+                        relatedaddr.City__c     = account.PersonMailingCity;
+                        relatedaddr.Country__c= account.PersonMailingCountry;
+                        relatedaddr.AddressType__c=System.Label.PrimaryAddress;
+                        relatedaddr.IsPrimary__c = true;
+                        relatedaddr.StateProvince__c= account.PersonMailingState;
+                        relatedaddr.Street__c= account.PersonMailingStreet;
+                        relatedaddr.ZipPostalCode__c= account.PersonMailingPostalCode;
+                       
+                        if(isPrimaryAddressBlank)
+                        {
+                            relatedaddr.Country__c = System.Label.DefaultCountry;
+                        }
+                        updateAddressList.add(relatedaddr);  
+                    }
+                }
+            }
+            if(!updateAddressList.isEmpty())
+                update updateAddressList;
+        }
+       
+        catch(exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex,
+                                                ADC_Lib_LogCategories.APPLICATION_EC3,  
+                                                ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+    /**
+*@description: To handle After Insert trigger for Account related list address
+*@param: List<Sobject> type Account
+*@return: void
+**/
+   
+    private static void insertAddressRecords(List<Account> objList)
+    {
+       
+        ADC_Lib_DebugManager.push('Method :: insertAddressRecords');
+       
+        try
+        {
+            List<Address__c> addressInsertList = new List <Address__c>();
+            for(account acc :  objList)
+            {
+                if(acc.IsPersonAccount)
+                {
+                    Address__c primaryAddress = new Address__c(Account__c=acc.Id
+                                                               ,City__c=acc.PersonMailingCity
+                                                               ,Country__c=acc.PersonMailingCountry
+                                                               ,AddressType__c=System.Label.PrimaryAddress
+                                                               ,IsPrimary__c = true
+                                                               ,StateProvince__c=acc.PersonMailingState
+                                                               ,Street__c=acc.PersonMailingStreet
+                                                               ,ZipPostalCode__c=acc.PersonMailingPostalCode
+                                                              );
+                   
+                    addressInsertList.add(primaryAddress);
+                   
+                    if(!acc.SameAsPrimary__c && (!String.isBlank(acc.PersonOtherCity) || !String.isBlank(acc.PersonOtherCountry)
+                                                 || !String.isBlank(acc.PersonOtherState)|| !String.isBlank(acc.PersonOtherStreet)
+                                                 || !String.isBlank(acc.PersonOtherPostalCode)))
+                    {
+                        Address__c SecondaryAddress = new Address__c(Account__c=acc.Id
+                                                                     ,City__c=acc.PersonOtherCity
+                                                                     ,Country__c=acc.PersonOtherCountry
+                                                                     ,AddressType__c=System.Label.SecondaryAddress
+                                                                     ,IsPrimary__c=false
+                                                                     ,StateProvince__c=acc.PersonOtherState
+                                                                     ,Street__c=acc.PersonOtherStreet
+                                                                     ,ZipPostalCode__c=acc.PersonOtherPostalCode
+                                                                    );
+                        addressInsertList.add(SecondaryAddress);
+                    }
+                   
+                   
+                }
+            }
+            if(!addressInsertList.isEmpty() && ADC_DTP_Util_Common.runOnce )
+            {
+                insert addressInsertList;
+                ADC_DTP_Util_Common.runOnce = false;
+            }
+           
+        }
+        catch(exception ex)
+        {
+            /*ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);  
+ADC_Lib_DebugManager.popAll();*/
+        }
+    }
+   
+    /**
+*@description: Set Secondary Address as Primary Address  
+*@param: List<Sobject> type Account
+*@return: void
+**/
+    private static void setSecAddSameAsPrimAdd(List<Account> newList)
+    {
+        ADC_Lib_DebugManager.push('Method :: setSecAddSameAsPrimAdd');
+        try
+        {
+            for(Account acc : newList)
+            {
+                Boolean isPrimaryAddressBlank = false;
+                isPrimaryAddressBlank = (String.isBlank(acc.PersonMailingCity)
+                                         && String.isBlank(acc.PersonMailingCountry)
+                                         && String.isBlank(acc.PersonMailingState)
+                                         && String.isBlank(acc.PersonMailingStreet)
+                                         && String.isBlank(acc.PersonMailingPostalCode)) ? true : false;
+               
+                if(acc.IsPersonAccount && acc.SameAsPrimary__c)
+                {
+                    acc.PersonOtherCity = acc.PersonMailingCity;
+                    acc.PersonOtherCountry = acc.PersonMailingCountry;
+                    acc.PersonOtherPostalCode = acc.PersonMailingPostalCode;
+                    acc.PersonOtherState = acc.PersonMailingState;
+                    if(string.isnotblank(acc.PersonMailingStreet))
+                        acc.PersonMailingStreet= acc.PersonMailingStreet.replace('\r\n', ' ');
+                    else
+                        acc.PersonMailingStreet= acc.PersonMailingStreet;
+                    acc.PersonOtherStreet = acc.PersonMailingStreet;
+                   
+                    if(isPrimaryAddressBlank)
+                    {
+                        acc.PersonOtherCountry = System.Label.DefaultCountry;
+                    }
+                }
+               
+            }
+        }
+        catch(Exception ex){
+            /* ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);
+ADC_Lib_DebugManager.popAll();*/
+        }
+    }
+   
+    private static void setPrimaryAddressIfBlank(List<Account> accList)
+    {
+        for(Account acc : accList)
+        {
+            if( String.isBlank(acc.PersonMailingCountry)
+               && acc.IsPersonAccount)
+            {
+                acc.PersonMailingCountry = System.Label.DefaultCountry;
+            }
+            if(acc.IsPersonAccount){
+                if(acc.Account_Origin__pc != System.Label.Onestep){
+                   
+                    acc.BillingCity = acc.PersonMailingCity;
+                    acc.BillingCountry = acc.PersonMailingCountry;
+                    acc.BillingState = acc.PersonMailingState;
+                   
+                    if(string.isNotBlank(acc.PersonMailingStreet))
+                        acc.PersonMailingStreet = acc.PersonMailingStreet.replace('\r\n', ' ');
+                    else
+                        acc.PersonMailingStreet = acc.PersonMailingStreet;
+                    acc.BillingStreet = acc.PersonMailingStreet;
+                    acc.BillingPostalCode = acc.PersonMailingPostalCode;
+                   
+                    acc.ShippingCity = acc.PersonOtherCity;
+                    acc.ShippingCountry = acc.PersonOtherCountry;
+                    acc.ShippingPostalCode = acc.PersonOtherPostalCode;
+                    acc.ShippingState = acc.PersonOtherState;
+                    acc.ShippingStreet = acc.PersonOtherStreet;
+                   
+                }else if(acc.Account_Origin__pc == System.Label.Onestep){
+                   
+                    acc.PersonMailingCity = acc.BillingCity;
+                    acc.PersonMailingCountry = acc.BillingCountry;
+                    acc.PersonMailingState = acc.BillingState;
+                    acc.PersonMailingStreet =  acc.BillingStreet;
+                    acc.PersonMailingPostalCode = acc.BillingPostalCode;
+                   
+                    acc.PersonOtherCity = acc.ShippingCity;
+                    acc.PersonOtherCountry = acc.ShippingCountry;
+                    acc.PersonOtherPostalCode = acc.ShippingPostalCode;
+                    acc.PersonOtherState = acc.ShippingState;
+                    acc.PersonOtherStreet = acc.ShippingStreet;
+                   
+                }
+            }
+        }
+    }
+   
+    /**
+*@description: Set Diabetic Profile
+*@param: List<Sobject> type Account
+*@return: void
+**/
+    private static void setDiabaticProfile(List<Account> newList){
+        ADC_Lib_DebugManager.push('Method :: setDiabaticProfile');
+        try
+        {
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String, DiabetesProfileMatrixListSetting__c> diabetesProfileCheckMap = new Map<String, DiabetesProfileMatrixListSetting__c>();
+            diabetesProfileCheckMap = customSetting.getDiabetesProfileList();
+           
+            for(Account acc : newList)
+            {
+                if(acc.IsPersonAccount)
+                {
+                    string diabetesType = 'NA';
+                    String meter = 'N/A';
+                    string diabetesTreatment = 'NA';
+                    string insulinFrequency = 'NA';
+                   
+                    if(acc.DiabetesType__pc != null && acc.DiabetesType__pc != ''){
+                        diabetesType = acc.DiabetesType__pc;
+                    }else{
+                        diabetesType = System.Label.UnknownValue;
+                    }
+                   
+                    if(acc.PreviousMeterCGMBrand__pc == System.Label.RequiredMeterForDiabetesProfile){
+                        meter = System.Label.RequiredMeterForDiabetesProfile;
+                    }else if (!String.isBlank(acc.PreviousMeterCGMBrand__pc)){
+                        meter = System.Label.Any;
+                    }
+                   
+                    if(acc.DiabetesTreatment__pc != null && acc.DiabetesTreatment__pc != ''){
+                        diabetesTreatment = acc.DiabetesTreatment__pc;
+                    }else{
+                        diabetesTreatment = System.Label.UnknownValue;
+                    }
+                   
+                    if(acc.InsulinInjectionFrequency__pc != null && acc.InsulinInjectionFrequency__pc != ''){
+                        insulinFrequency = acc.InsulinInjectionFrequency__pc;
+                    }else{
+                        insulinFrequency = System.Label.UnknownValue;
+                    }
+                    string diabaticProfileKey1=diabetesType + ';' + meter + ';' + diabetesTreatment;
+                    String diabeticProfileKey2 = diabetesType + ';' + meter + ';' + diabetesTreatment + ';' + insulinFrequency;
+                   
+                    //System.debug('diabaticProfileKey1 ==== ' + diabaticProfileKey1);
+                    //System.debug('diabeticProfileKey2 ==== ' + diabeticProfileKey2);
+                    if(DiabetessettingContainsKey(diabaticProfileKey1).containsKey(System.Label.True))
+                    {
+                        //System.debug('first key matched');
+                        acc.DiabetesProfile__c = DiabetessettingContainsKey(diabaticProfileKey1).get(System.Label.True).DiabetesProfile__c;
+                    }
+                    else if (DiabetessettingContainsKey(diabeticProfileKey2).containsKey(System.Label.True))
+                    {
+                        //System.debug('Second key Matched');
+                        acc.DiabetesProfile__c = DiabetessettingContainsKey(diabeticProfileKey2).get(System.Label.True).DiabetesProfile__c;
+                    }
+                    else
+                    {
+                        //System.debug('No key Matched');
+                        acc.DiabetesProfile__c = diabetesProfileCheckMap.get(System.Label.UnknownValue).DiabetesProfile__c;
+                    }
+                }
+            }
+        }
+        catch(Exception ex){
+            /* ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);  
+ADC_Lib_DebugManager.popAll();*/
+        }
+    }
+   
+    /**
+*@description: Used to check whether the given key is present in Diabetes ProfileMatrix ListSetting
+*@param: String
+*@return: Map<String,DiabetesProfileMatrixListSetting__c>
+**/
+    private static Map<String,DiabetesProfileMatrixListSetting__c> DiabetessettingContainsKey(String key)
+    {
+        Map<String,DiabetesProfileMatrixListSetting__c> returnMap= new Map<String,DiabetesProfileMatrixListSetting__c>();
+        ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+        Map<String, DiabetesProfileMatrixListSetting__c> diaProfileMap = customSetting.getDiabetesProfileList();
+       
+        for(DiabetesProfileMatrixListSetting__c diaProfile : diaProfileMap.values())
+        {
+            if(diaProfile.Key__c == key){
+                returnMap.put(System.Label.True, diaProfile);
+                break;
+            }
+            else
+            {
+                returnMap.put(System.Label.False, null);
+            }
+        }
+        return returnMap;
+    }
+   
+    /**
+*@description: Set CGM High Value Customer
+*@param: List<Sobject> type Account
+*@return: void
+**/
+    @TestVisible
+    private static void setCGMHighValueCustomer(List<Account> newList)
+    {
+        ADC_Lib_DebugManager.push('Method :: setCGMHighValueCustomer');
+        try
+        {
+           
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String,HighValueFlagSearchOrder__c> highValueFlagSearchOrderMap = customSetting.getHighValueFlagSearchOrder();
+            Map<String,HighValueListSetting__c> highValueListSettingMap = customSetting.getHighValueListSetting();
+            for(Account ac:newList)
+            {
+                for(Integer i=1 ; i <= highValueFlagSearchOrderMap.size() ; i++)
+                {
+                    //System.debug('String.valueOf(i) ' + String.valueOf(i));
+                    String fieldName = highValueFlagSearchOrderMap.get(String.valueOf(i)).FieldName__c;
+                    List<String> fieldList = fieldName.split(';');
+                    String fieldValue = '';
+                    for(String fld : fieldList)
+                    {
+                        fieldValue = (fieldValue == '') ? (String)ac.get(fld) : fieldValue + ';' +
+                            (((String)ac.get(fld)==null) ? 'None':(String)ac.get(fld));
+                    }
+                    Boolean breakFlag=false;
+                    for(String key : highValueListSettingMap.keySet())
+                    {
+                        //System.debug('fieldValue =='+fieldValue);
+                        //System.debug('key == ' + key);
+                       
+                        if(fieldValue == key)
+                        {
+                           
+                            ac.CGMHighValueCustomerpc__c = true;
+                            breakFlag=true;
+                            break;    
+                        }
+                        else
+                        {
+                            ac.CGMHighValueCustomerpc__c = false;
+                        }
+                    }
+                    if(breakFlag) break;
+                }
+            }
+        }
+        catch(Exception ex) {
+            /* ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);  
+ADC_Lib_DebugManager.popAll();*/
+        }
+    }
+   
+    /**
+*@description: Set Testing Supplier Category
+*@param: List<Account>
+*@return: void
+**/
+    @TestVisible
+    private static void setTestingSupplierCategory(List<Account> newList)
+    {
+        ADC_Lib_DebugManager.push('Method :: setTestingSupplierCategory');
+        try{
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String,TestingSupplierCategoryListSetting__c> TestingSupplierCategoryListSettingMap =
+                customSetting.getTestingSupplierCategoryListSetting();
+           
+            for(Account acc:newList)
+            {
+               
+                acc.TestingSupplierCategory__pc = null;
+                for(TestingSupplierCategoryListSetting__c testingSupplierCatListSetting :TestingSupplierCategoryListSettingMap.values())
+                {
+                    if(acc.TestingSupplierName__pc == testingSupplierCatListSetting.TestingSupplierName__c &&    
+                       acc.TestingSupplierType__pc == testingSupplierCatListSetting.TestingSupplierType__c && (UserInfo.getFirstName() != 'ADC' && UserInfo.getLastName() != 'InformaticaUnity'))
+                    {
+                        acc.TestingSupplierCategory__pc = testingSupplierCatListSetting.TestingSupplierCategory__c;
+                        break;
+                    }
+                }
+            }
+        }catch(Exception ex) {
+            /*ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);  
+ADC_Lib_DebugManager.popAll();*/
+        }
+    }
+   
+   
+    /**
+*@description: Set Insulin Supplier Category
+*@param: List<Account>
+*@return: void
+**/
+    private static void setInsulinSupplierCategory(List<Account> newList)
+    {
+        ADC_Lib_DebugManager.push('Method :: setInsulinSupplierCategory');
+        try{
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String,InsulinSupplierCategoryListSetting__c> InsulinSupplierCategoryListSettingMap =
+                customSetting.getInsulinSupplierCategoryListSetting();
+           
+            for(Account acc:newList)
+            {
+                //This is line is added by Lokesh as requested of unity and testing team and approved by Madhavi---Date-15/11/2021  
+                If(UserInfo.getFirstName() == 'ADC' && UserInfo.getLastName() == 'InformaticaUnity')    
+                {  
+                   
+                }  
+                else    
+                {  
+                    acc.InsulinSupplierCategory__pc = null;
+                }
+                //acc.InsulinSupplierCategory__pc = null;
+                for(InsulinSupplierCategoryListSetting__c InsulinSupplierCatListSetting :InsulinSupplierCategoryListSettingMap.values())
+                {
+                    if(acc.InsulinSupplierName__pc == InsulinSupplierCatListSetting.InsulinSupplierName__c &&
+                       acc.SupplierType__pc == InsulinSupplierCatListSetting.InsulinSupplierType__c)
+                    {
+                        acc.InsulinSupplierCategory__pc = InsulinSupplierCatListSetting.InsulinSupplierCategory__c;
+                        break;
+                    }
+                }
+            }
+        }catch(Exception ex){
+            /*ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);  
+ADC_Lib_DebugManager.popAll();*/
+        }
+    }
+   
+   
+    /**
+*@description: Change first Name to Camel Case
+*@param: List<Account>
+*@return: void
+**/
+    private static void changeNameToCamelCase(List<Account> accountList)
+    {
+        ADC_Lib_DebugManager.push('Method :: changeNameToCamelCase');
+        try{
+            for(Account acc: accountList)
+            {
+                if(acc.IsPersonAccount)
+                {
+                    //Convert FirstName to Camel Case
+                    if(acc.FirstName != '' && acc.FirstName != null){
+                        List<String> firstNameStrList = (acc.FirstName).split(' ');
+                        String camelCaseFirstName = '';
+                        system.debug('firstNameStrList====='+firstNameStrList.size());
+                        for(String fNameStr : firstNameStrList)
+                        {
+                            system.debug('firstNameStrList==::::::'+fNameStr);
+                            if(fNameStr.length() == 1 )
+                            {
+                                system.debug('length====='+fNameStr);
+                                camelCaseFirstName = camelCaseFirstName.equals('') ? fNameStr.toUpperCase() : camelCaseFirstName + ' ' + fNameStr.toUpperCase();
+                            }
+                            else if(fNameStr.length() > 1 )
+                            {
+                                system.debug('zero or greater length ::::'+fNameStr.length());
+                                camelCaseFirstName = camelCaseFirstName.equals('') ? (fNameStr.substring(0, 1).toUpperCase() +
+                                                                                      fNameStr.substring(1, fNameStr.length()).toLowerCase())
+                                    : camelCaseFirstName + ' ' + fNameStr.substring(0, 1).toUpperCase() +
+                                        fNameStr.substring(1, fNameStr.length()).toLowerCase();
+                            }
+                        }
+                        acc.FirstName = camelCaseFirstName;
+                    }
+                   
+                    //Convert LastName to Camel Case
+                    if(acc.LastName != '' && acc.LastName != null){
+                        List<String> lastNameStrList = (acc.LastName).split(' ');
+                        String camelCaseLastName = '';
+                        for(String lNameStr : lastNameStrList)
+                        {
+                            if(lNameStr.length() == 1 )
+                            {
+                                camelCaseLastName = camelCaseLastName.equals('') ? lNameStr.toUpperCase() : camelCaseLastName + ' ' + lNameStr.toUpperCase();
+                            }
+                            else
+                            {
+                                camelCaseLastName = camelCaseLastName.equals('') ? (lNameStr.substring(0, 1).toUpperCase() +
+                                                                                    lNameStr.substring(1, lNameStr.length()).toLowerCase())
+                                    : camelCaseLastName + ' ' + lNameStr.substring(0, 1).toUpperCase() +
+                                        lNameStr.substring(1, lNameStr.length()).toLowerCase();
+                            }
+                        }
+                        acc.LastName = camelCaseLastName;
+                    }
+                }
+            }
+        }
+        catch(Exception ex) {
+            /* ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,  
+ADC_Lib_LogCategories.LOG_HELPER);  
+ADC_Lib_DebugManager.popAll();*/
+        }
+    }
+   
+   
+    /**
+*@description: Create new case from custom setting
+*@param: List<Account>
+*@return: void
+**/
+    private static void createCase(List<Account> newList){
+        ADC_Lib_DebugManager.push('Method :: createCase');
+        try{
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String,CaseRulesListSetting__c> CaseRulesMap = customSetting.getCaseRulesMap();
+            list<case> newCases = new list<case>();
+            Id closeCaseRecordTypeId = ADC_DTP_Util_Common.getRecordType(System.Label.Closed_Case_Record_Type).id;
+            Id LibreCustomerCaseRecordTypeId =ADC_DTP_Util_Common.getRecordType(System.Label.LibreCustomerCaseRecordType).id;
+            for(Account accRec : newList){
+                if(accRec.IsPersonAccount){
+                    if(CaseRulesMap.containskey(accRec.Account_Origin__pc)){
+                        if(CaseRulesMap.get(accRec.Account_Origin__pc).IsCreate__c){
+                            case newCase = new case();
+                            newCase.AccountId = accRec.id;
+                            newCase.ContactId = accRec.PersonContactId;
+                            newCase.DispositionReasonCodes__c = CaseRulesMap.get(accRec.Account_Origin__pc).DispositionCode__c;
+                            newCase.Origin = CaseRulesMap.get(accRec.Account_Origin__pc).CaseOrigin__c;
+                            system.debug('CustomSetting'+CaseRulesMap.get(accRec.Account_Origin__pc));
+                            if(CaseRulesMap.get(accRec.Account_Origin__pc).IsClose__c){
+                                newCase.Status = system.label.CaseClosed;
+                                newCase.RecordTypeid = closeCaseRecordTypeId;
+                            }else{
+                                newCase.RecordTypeid = LibreCustomerCaseRecordTypeId;
+                            }
+                            newCases.add(newCase);
+                        }
+                    }
+                }
+            }
+            if(newCases.size()>0) insert newCases;
+        }catch(Exception ex){
+            //ADC_Lib_DebugManager.debugException(ex);
+            //ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+    /**
+*@description: Send eMail to the customer for specific RxR Disposition Codes
+*@param: List<Account>
+*@return: void
+**/
+    private static void sendEmailtoRxRDisposition(List<Account> accList)
+    {
+        ADC_Lib_DebugManager.push('Method :: sendEmailtoRxRDisposition');
+        try
+        {
+            System.debug('----Inside method sendEmailtoRxRDisposition=====');
+            List<Messaging.SingleEmailMessage> mailList = new List<Messaging.SingleEmailMessage>();
+            Boolean sendEmailFlag = false;
+            List<Task> taskList = new List<Task>();
+            for(Account acc : accList)
+            {
+               
+                /*if(acc.IsPersonAccount && acc.RxRDispositionCodes__pc == System.Label.RxRDisp_EmailHIPAADisclosure && trigger.isinsert)
+{
+sendEmailFlag = true;
+}
+else if(Trigger.isUpdate && acc.IsPersonAccount )
+{
+
+Account oldAccount = (Account)Trigger.OldMap.get(acc.Id);
+if(oldAccount.RxRDispositionCodes__pc !=System.Label.RxRDisp_EmailHIPAADisclosure
+&& acc.RxRDispositionCodes__pc == System.Label.RxRDisp_EmailHIPAADisclosure)
+{
+sendEmailFlag = true;
+}
+}
+*/
+                Task task = new Task();
+                System.debug('acc.IsPersonAccount === '+acc.IsPersonAccount+' acc.RxRDispositionCodes__pc === '+acc.RxRDispositionCodes__pc+' acc.MarketingOptIn__pc === '+acc.MarketingOptIn__pc+' acc.HIPAAMailSent__pc == '+acc.HIPAAMailSent__pc);
+                if(acc.IsPersonAccount && acc.RxRDispositionCodes__pc == System.Label.RxRDisp_EmailHIPAADisclosure
+                   && acc.MarketingOptIn__pc == System.Label.Opt_In && acc.HIPAAMailSent__pc == false)
+                {
+                    acc.HIPAAMailSent__pc = true;
+                    System.debug('sendEmailFlag is TRUE');
+                    Messaging.SingleEmailMessage mail =  new Messaging.SingleEmailMessage();
+                    String htmlBody = '<html><body>' +
+                        'Dear Customer' +System.Label.RxRDispEmailBody;
+                   
+                    mail.setHtmlBody(htmlBody);
+                    mail.setSubject(System.Label.RxRDispEmailSubject);
+                    List<Id> attachmentIdList = new List<Id>();
+                    List<Document> documentList = [SELECT Id FROM Document WHERE Name=:System.Label.RxRDispositionHIPAAMail_Attach];
+                    for(Document doc : documentList){attachmentIdList.add(doc.Id);}
+                    mail.setEntityAttachments(attachmentIdList);
+                    for(OrgWideEmailAddress owa : [select id, Address from OrgWideEmailAddress]) {
+                        if(owa.Address.contains(System.Label.RxRDispOrgWideAdd)) mail.setOrgWideEmailAddressId(owa.id);
+                    }
+                   
+                   
+                    List<String> sendTo = new List<String>();
+                    sendTo.add(acc.PersonEmail);
+                    mail.setToAddresses(sendTo);
+                    mailList.add(mail);
+                   
+                    //Create task when HIPAA Disclosure email is sent
+                   
+                    task.Subject = System.Label.HIPAA_Disclosure_Task_Subject;
+                    task.WhatId = acc.Id;
+                    task.Status = System.Label.Completed;
+                    task.Priority = 'Normal';
+                    task.Description = 'From: EC3';
+                    taskList.add(task);
+                }
+               
+               
+            }
+            if(mailList.size()>0)  
+            {
+                Messaging.sendEmail(mailList);
+                insert taskList;
+            }
+        }
+        catch(Exception ex)
+        {
+            //ADC_Lib_DebugManager.debugException(ex);
+            //ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+   
+    /**
+*@description: Set Marketing Opt-In and Do Not Call with change in Opt-In Version
+*@param: List<Account>
+*@return: void
+**/
+    private static void optInVersionImpacts(List<Account> accList)
+    {
+        for(Account acc : accList)
+        {
+            if(acc.IsPersonAccount)
+            {
+                /*if(String.isBlank(acc.OptInVersion__pc) && acc.Account_Origin__pc == System.Label.EC3Website)
+{
+acc.OptInVersion__pc = System.Label.OptInVersionEmailOnly;
+}
+*/
+                if(acc.MarketingOptIn__pc == System.Label.Opt_Out && acc.OptInVersion__pc != 'No Communication')
+                {
+                    acc.OptInVersion__pc = System.Label.Opt_Out;
+                }
+                System.debug('acc.OptInVersion__pc == '+acc.OptInVersion__pc);
+                if(acc.OptInVersion__pc == System.Label.OptInVersionEmailOnly)
+                {
+                    acc.MarketingOptIn__pc = System.Label.Opt_In;
+                    acc.PersonDoNotCall = true;
+                }
+                else if(acc.OptInVersion__pc == System.Label.OptInVersionCallOnly)
+                {
+                    //acc.MarketingOptIn__pc = System.Label.Opt_Out; // Changed for marketing Opt-In if Opt-In version is Call only
+                    acc.MarketingOptIn__pc = System.Label.Opt_In;
+                    acc.PersonDoNotCall = false;
+                }
+                else if(acc.OptInVersion__pc == System.Label.OptInVersionEmailAndCall)
+                {
+                    acc.MarketingOptIn__pc = System.Label.Opt_In;
+                    acc.PersonDoNotCall = false;
+                }
+            }
+        }
+    }
+   
+   
+    private static void setBirthDateText(List<Account> accList)
+    {
+        for(Account acc : accList)
+        {
+            if(acc.IsPersonAccount)
+            {
+                if(acc.PersonBirthdate != null)
+                {
+                    acc.BirthDateText__pc = (acc.PersonBirthdate).format();
+                }
+            }
+        }
+    }
+   
+    private static void setExternalSystemName(List<Account> newList)
+    {
+        Id usrId = UserInfo.getUserId();
+        User usr = [Select Name From User where Id = :usrId];
+       
+        for(Account acc: newList)
+        {
+            if(usr.Name != 'ADC InformaticaUnity')
+            {
+                acc.External_System_Name__c = 'EC3';
+            }
+        }
+    }
+   
+   
+   
+    //Commented by Pankaj(10/7/2026) as part of UFP ADC 867
+    /*public static void smsoptinhandleInsert(List<Account> newAccounts) {
+        String currentUser = UserInfo.getName();
+        //Raja Rajeswara Rao Mukkapati
+        for (Account acc : newAccounts) {
+           
+            if (currentUser == 'Website1 Integration' && acc.PersonMobilePhone != null) {
+                acc.SMSOptIn__pc = 'Opt-In (Unverified)';
+            } else if (acc.PersonMobilePhone == null) {
+                acc.SMSOptIn__pc = null;
+            }
+        }
+    }*/
+   
+    public static void smsoptinhandleUpdate(List<Account> newAccounts, Map<Id, Account> oldMap) {
+        String currentUser = UserInfo.getName();
+        for (Account acc : newAccounts) {
+            Account oldAcc = oldMap.get(acc.Id);
+           
+            Boolean phoneChanged = acc.PersonMobilePhone != oldAcc.PersonMobilePhone;
+            Boolean optInVerified = oldAcc.SMSOptIn__pc == 'Opt-In (Verified)';
+            Boolean optInUnverified = oldAcc.SMSOptIn__pc == 'Opt-In (Unverified)';
+           
+            if (optInVerified && acc.SMSOptIn__pc != oldAcc.SMSOptIn__pc) {
+               
+               
+                if(currentUser == 'User SFMC System' &&  acc.SMSOptIn__pc != 'Opt-Out' ){
+                   
+                    acc.SMSOptIn__pc = oldAcc.SMSOptIn__pc;
+                }
+               
+               
+            }
+           
+            if((optInVerified ||optInUnverified) && currentUser == 'ADC InformaticaUnity' && phoneChanged){
+               
+                acc.SMSOptIn__pc = 'Opt-Out';
+               
+            }
+           
+            if( acc.SMSOptIn__pc != oldAcc.SMSOptIn__pc && acc.SMSOptIn__pc != 'Opt-Out' && currentUser == 'Website1 Integration' && phoneChanged && acc.SMSOptIn__pc != 'Opt-In (Unverified)'){
+                acc.SMSOptIn__pc = oldAcc.SMSOptIn__pc;  
+            }
+            IF( (currentUser == 'Website1 Integration')&& acc.SMSOptIn__pc != 'Opt-Out' && !phoneChanged){
+                acc.SMSOptIn__pc = oldAcc.SMSOptIn__pc;
+            }
+        }
+    }
+   
+   
+   
+    //END METHODS
+}//END CLASS

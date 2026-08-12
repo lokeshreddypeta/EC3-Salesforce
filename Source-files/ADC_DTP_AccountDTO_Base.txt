@@ -1,0 +1,134 @@
+/**
+ * Universal Form request DTO.
+ *
+ * This version intentionally has no UI routing field. The REST service routes
+ * the request using AccountId, leadID, and the Screen-2-only field set.
+ */
+global class ADC_DTP_AccountDTO_Base {
+
+    global class AccountWrapper {
+        public AccountWrapper(){}
+
+        // Website correlation and Enrollment stage.
+        global String AccountId;
+        global String leadID;
+        global String Stage;
+
+        // Identity and address.
+        global String type;
+        global String firstName;
+        global String middleName;
+        global String lastName;
+        global String email;
+        global String phone;
+        global String HomePhone;
+        global String phoneType;
+        global String DOB;
+        global String Gender;
+        global String primaryStreet;
+        global String primaryStreet1;
+        global String primaryCity;
+        global String primaryStateProvince;
+        global String primaryZipPostalCode;
+        global String primaryCountry;
+global String leadMarketingOptin;
+        // Consent, communication, and preference fields.
+        global String marketingOptIn;
+        global String SMSOptIn;
+        global String RxRetrievalOptIn;
+        global String PreferredContactMethod;
+        global Boolean CallRequestIndicator;
+        global String PreferredCommunicationTime;
+        global String NonEnglishLanguageSupportIndicator;
+        global String LanguageRequested;
+        global String UTMCampaign;
+        global String PGSAuthorizedInfo;
+        global String OptInVersion;
+        global String HomeDeliveryConsent;
+        global String ConsentDate;
+
+        // Insurance and source fields.
+        global String insuranceType;
+        global String InsurancesubType;
+        global String OtherGovtInsuranceName;
+        global String InsuranceCompanyName;
+        global String InsulinUse;
+        // UFP website checkbox. Keep all existing legacy and Minor-path properties unchanged.
+        global Boolean ufpInsulinUsage;
+        global String NumberOfTests;
+        global String PreviousMeter;
+        global String LeadSource;
+        global String AccountOrigin;
+        global String AcquisitionProgram;
+        global String AcquisitionDate;
+        global String EligiblitySelfCertification;
+        global String DexcomSerialNumber;
+        global String TestingSupplierType;
+        global String readerSerialNumber;
+        global String ReferredById;
+        global String eventId;
+
+        // Screen 3 diabetes and treatment answers.
+        global String diabetesType;
+        global String DiabetesTreatment;
+        global String DiabetesManagement;
+        global String DiabetesManagementInsights;
+        global String ProductAnnouncements;
+        global String DietExerciseGuidance;
+        global String DiabetesConfidence;
+        global String FreeStyleLibreLinkappUsage;
+        global String deliveryOption;
+        global String homeActivationReferral;
+        global String partnerRedirect;
+        global String homeActivationProgramStatus;
+
+        // Day 1 and product-interest values used by configuration-driven eFSO eligibility.
+        global String FreeStyleDay1Program;
+        global String Day1ProgramConsent;
+        global String Day1ProgramStatus;
+        global String Day1EmailCode;
+        global String Day1ProgramEnrollmentSource;
+        global String ProductInterested;
+        global String CaregiverFirstName;
+        global String CaregiverLastName;
+        global String CaregiverAgeConsent;
+        // Required separately from CaregiverAgeConsent for the UFP Minor path.
+        global String DependentSelfCertification;
+
+        // Legacy fields retained so this class remains compatible with existing callers.
+        global String FreeSensorOfferstatus;
+        global String IOSUser;
+        global String physicianName;
+        global String Sensor;
+        global String Reader;
+        global String RxProductOther;
+        global String PharmacyName;
+        global String PharmacyNPI;
+        global String PharmacyAddress;
+        global String PharmacyCity;
+        global String PharmacyState;
+        global String PharmacyZip;
+        global String PhysicianFirstName;
+        global String PhysicianLastName;
+        global String PhysicianCity;
+        global String PhysicianState;
+        global String PhysicianZip;
+        global String PhysicianPhone;
+        global String PhysicianFax;
+        global String PhysicianStreet;
+        global String PhysicianNPI;
+        global String practiceName;
+        global Boolean Reissued;
+        global String salesforce_id;
+
+        // Server-populated fulfillment values. Website must not populate these.
+        global String MemberID;
+        global String GroupID;
+        global String Bin;
+        global String eCardType;
+        global String eCardStatus;
+        global String FulfillmentType;
+        global String ExpirationDate;
+        global String IssueDate;
+    }
+}

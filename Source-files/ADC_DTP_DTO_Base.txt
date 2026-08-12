@@ -1,0 +1,345 @@
+/**
+*DTO - Data Transfer Object class
+*And all related DTOs need to send back as a response
+**/
+global class ADC_DTP_DTO_Base {
+   
+    public ADC_DTP_DTO_Base (){}
+    global interface DTORecord{}
+   
+    global virtual class ReponseDTO
+    {
+        global String SalesforceAccountID;
+        global String leadID;
+        global String StatusCode;
+        global String StatusMessage;
+        global String exceptionMessage;
+       global String Stage;
+        global String AcquisitionProgram;
+        global String DOB;
+        global String Gender;
+        global String primaryZipPostalCode;
+        global String primaryStateProvince;
+        global String phone;
+        global String HomePhone;
+        global String FirstName;
+        global String LastName;
+        global String Email;
+       
+         global String PreviousMeter;
+         global String insuranceType;
+         global String marketingOptIn;
+         global String OptInVersion;
+         global String Day1ProgramConsent;
+         global String InsurancesubType;
+         global String ProductInterested;
+         global String EligiblitySelfCertification;
+         global String Reissued;
+       
+        global ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo eCard;
+    }
+   
+    global class ReponseListDTO extends ReponseDTO
+    {
+        global List<DTORecord> data;
+    }
+   
+    global class ResponseRxStatus extends ReponseDTO
+    {
+        global String rxStatus;
+        global String rxStatusDescription;
+    }
+   
+    global class ResponseRxStatusAvoxi extends ReponseDTO
+    {
+        global String rxStatus;
+        global String rxStatusDescription;
+        global String RxIVRStatusDescription;
+        global String customerBirthDate;
+    }
+   
+    global class ResponseAccountLookupAvoxi extends ReponseDTO
+    {
+        global String CustomerDOB;
+    }
+   
+    global class ResponseAccountLookup extends ReponseDTO
+    {
+        global AccountLookupDTOWrapper account;
+        global ResponseAccountLookupECardInfo eCard;      
+        global ResponseAccountLookupRxRInfo RxR;
+    }
+   
+    global class ResponseAccountLookupRxRInfo
+    {
+        global String status;
+        global String statusDescription;
+        global String rXReterivalId;
+        global String NumberOfSensors;
+        global String NumberOfReaders;
+    }
+   
+    global class ResponseAccountLookupECardInfo
+    {
+        global String status;
+        global String cardType;
+        global String issueDate;
+        global String expirationDate;
+        global String memberId;
+        global String groupId;
+        global String binNumber;
+        global Boolean isReissued;
+    }
+   
+    global virtual class AccountLookupDTOWrapper implements DTORecord
+    {
+        global String AccountId;
+        global String firstName;
+        global String middleName;
+        global String lastName;
+        global String phone;
+        global String email;
+        global String primaryStreet;
+        global String primaryCity;
+        global String primaryStateProvince;
+        global String primaryZipPostalCode;
+        global String primaryCountry;
+        global String AcquisitionProgram;
+        global String AcquisitionDate;
+        global String DexcomSerialNumber;
+        global String EligiblitySelfCertification;
+        global String InsuranceCompanyName;
+        global String MarketingOptIn;
+        global String HomeActivationProgramStatus;
+        global String RxROptIn;
+        global String TestingSupplierType;
+        global String DiabetesManagement;
+        global String DiabetesManagementInsights;
+        global String ProductAnnouncements;
+        global String DietExerciseGuidance;
+        global String DiabetesConfidence;
+        global String FreeStyleLibreLinkappUsage;
+         // Day 1 Program
+        global String FreeStyleDay1Program;
+        global String Day1ProgramConsent;
+        global String Day1ProgramStatus;
+        global String FreeSensorOfferstatus;
+        global String Day1EmailCode;
+        global String Day1ProgramEnrollmentSource;
+        global String IOSUser;
+        // MFS Program
+        global String ProductInterested;
+        global String CaregiverFirstName;
+        global String CaregiverLastName;
+        global String CaregiverAgeConsent;  
+        global String DependentSelfCertification;
+        global String physicianName;
+        // Steady MD added by Jagannath - 3/7/2023 Removed by Erich and placed within its own wrapper
+        //global blob steadyMDFirstName;
+        //global blob steadyMDLastName;
+        //global blob steadyMDPhone;
+        //global blob steadyMDEmail;
+        //commented based on the request of erich on 07-02-2023
+        /*global blob steadyMDprimaryStateProvince;
+        global blob steadyMDprimaryZipPostalCode;*/
+        //global blob steadyMDGender;
+        //global blob steadyMDCustomerDOB;
+       
+       
+        // Steady MD added by Erich
+        global String CustomerDOB;
+        global String Gender;
+        global String SalesforceAccountID;
+       // global String Telehealth;
+       // global Boolean TelehealthShareConsent;
+        global String hashValueForSteadyMD;
+       
+    }
+    global class RedemptionLookupDTOWrapper extends AccountLookupDTOWrapper
+    {
+        global String memberid;
+    }
+   
+    global virtual class AccountDTOWrapper implements DTORecord
+    {
+        global String type;
+        global String primaryStreet;
+        global String primaryCity;
+        global String primaryStateProvince;
+        global String primaryZipPostalcode;
+        global String primaryCountry;
+        global String insuranceType;
+       // global String insuranceName;
+        global String timeUsingAdcMeter;
+        global String firstName;
+        global String middleName;
+        global String lastName;
+        global String title;
+        global String phone;
+        global String email ;
+        global Boolean doNotCall;
+        global String testingFrequency;
+        global String marketingOptIn;
+        global String NumberOfTests;
+        //global String treatment ;
+        global String pumpUsage;
+        global String previousMeterCgmBrand;
+        global String PreferredContactMethod;
+        global String SupplierType;
+        global String SMSOptIn;
+        global String RxRetrievalOptIn;
+        //global String eventId;
+    }
+   
+    /**RXR Creation*/
+    global class RXRRequestDTOWrapper extends AccountDTOWrapper
+    {
+    global String PharmacyCity;
+    global String pharmacyEmail;
+    global String preferredPharmacy;
+    global String pdName;
+    global String PharmacyPhoneNumber;
+    global String PharmacyState;
+    global String PharmacyZip;
+    global String hcpCity;
+    global String hcpEmail;
+    global String hcpFirstName;
+    global String hcpLastName;
+    global String hcpNPI;
+    global String hcpPhone;
+    global String hcpState;
+    global String hcpZip;
+    global boolean isNewHcp;
+    global String sensor;
+    global String reader;
+    global String otherproduct;
+    }
+   
+    global class HCPDTOWrapper implements DTORecord
+    {
+       global String city;
+       global String state;
+       global String name;
+       global String email;
+       global String phone;
+       global String street;
+       global String country;
+       global String zip;
+       global String npi;
+       global Boolean doNotContact;
+       /*Additional Filter*/
+       global String firstName;
+       global String lastName;
+       global String practiceName;
+       global String specialityDesc;
+       global String fax;
+    }
+   
+    global class PharmacyDTOWrapper implements DTORecord
+    {
+       global String name;
+       global String npi;
+       global String city;
+       global String state;
+       global String zip;
+       global String preferredpharmacy;
+       global String email;
+       global String phone;
+       global String id;
+       global String zipForNearByZips;
+       global String PharmacyAddress;
+    }
+   
+    global class RxRequestWrapper implements DTORecord
+    {
+        global String NPI;
+        global String rxRetrievalId;
+    }
+
+    global class RxRequestAvoxiWrapper implements DTORecord
+    {
+        global String phone;
+    }
+    global class AccountUnsubscribeDTOWrapper implements DTORecord
+    {
+        global String email;
+        global String firstName;
+        global String lastName;
+        global String phone;
+    }
+    global class DexcomSerialNumberInfo
+    {
+        global String DexcomNumber;
+    }
+   
+    global class EventResponse //extends ReponseDTO
+    {
+        global String statusCode;
+        global String statusMessage;
+        global String eventId;
+        global String exceptionMessage;
+    }
+   
+    global class GetEventResponse extends ReponseDTO
+    {
+        global String statusCode;
+        global String statusMessage;
+        global WebsiteEvent__c webEventRecord;
+        global String exceptionMessage;
+    }
+   
+   
+   
+    global class WebsiteEventCretion
+    {
+        global String firstName;
+        global String lastName;
+        global String email;
+        global String territory;
+        global String requestDate;
+        global String eventDate;
+        global String eventTime;
+        global String eventAddress;
+        global String eventCity;
+        global String eventState;
+        global String eventZipcode;
+        global list<EventHCPDetails> hcpDetails;
+    }
+   
+    global class WebsiteGetEvent
+    {
+        global string eventId;
+    }
+   
+    global class EventHCPDetails
+    {
+        global String HCPFirstName;
+        global String HCPLastName;
+        global String HCPEmail;
+        global String HCPNPI;
+    }
+   
+    global class PatientAcknowledge
+    {
+        global string IISISubmitted;
+        global string veevaNumber;
+        global string eventId;
+    }
+    /*
+    global class ResponseSteadyMDLookup extends ReponseDTO
+    {
+         global SteadyMDLookupDTOWrapper account;
+    }
+     global virtual class SteadyMDLookupDTOWrapper implements DTORecord
+    {
+         global blob firstName;
+         global blob lastName;
+         global blob phone;
+         global blob email;
+         global blob gender;
+         global blob CustomerDOB;
+         global blob zip;
+     }
+   
+    */
+}

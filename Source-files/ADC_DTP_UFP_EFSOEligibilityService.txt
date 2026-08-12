@@ -1,0 +1,346 @@
+/**
+ * Shared Free Sensor Offer eligibility evaluator for Universal Form and Account automation.
+ *
+ * This class intentionally uses the existing ProgramEligibilitySetting__c metadata and
+ * ADC_DTP_Util_Common.evaluateCriteriaForRecord() engine. It contains no insurance
+ * exclusion list, so program eligibility remains configuration-driven. A website
+ * "someone I care for" request is identified from dependent certification plus
+ * complete caregiver evidence. An adult care recipient remains a Patient and is
+ * evaluated against Patient settings; a Minor remains a Minor and is evaluated
+ * against Minor settings. The dependent certification is used only as a transient
+ * equivalent for configured Patient self-certification criteria when applicable.
+ * Previous Meter and Product Interested are optional. When both values are
+ * supplied, they must not represent the same product for UFP eFSO eligibility;
+ * failure is ineligible and never blocks Account or Enrollment persistence.
+ * A Minor is eligible from the second birthday (age >= 2); Patient eligibility
+ * remains age > 4. ProgramEligibilitySetting__c remains the source of truth
+ * for all other eligibility conditions.
+ */
+public with sharing class ADC_DTP_UFP_EFSOEligibilityService {
+
+    public class Result {
+        public Boolean eligible;
+        public String status;
+        public String reason;
+        public Boolean previousMeterProductConflict;
+
+        public Result(Boolean isEligible, String enrollmentStatus, String detail){
+            this(isEligible, enrollmentStatus, detail, false);
+        }
+
+        /** Carries the narrow same-product voucher block to the UFP Screen-2 flow. */
+        public Result(
+            Boolean isEligible,
+            String enrollmentStatus,
+            String detail,
+            Boolean hasPreviousMeterProductConflict
+        ){
+            eligible = isEligible;
+            status = enrollmentStatus;
+            reason = detail;
+            previousMeterProductConflict = hasPreviousMeterProductConflict;
+        }
+    }
+
+    /** Evaluates the prospective Account before UFP makes any TrialCard callout. */
+    public static Result evaluate(Account prospectiveAccount, Account priorAccount){
+        if(prospectiveAccount == null){
+            return new Result(false, System.Label.Unknown, 'Account data is required');
+        }
+        Date birthdate = getPersonBirthdate(prospectiveAccount);
+
+        // This rule is evaluated before an existing-card shortcut. A customer
+        // must never receive an existing voucher when the latest submitted
+        // Previous Meter and Product Interested represent the same product.
+        if(hasInvalidPreviousMeterProductCombination(prospectiveAccount)){
+            prospectiveAccount.FreeSensorOfferstatus__c = System.Label.Ineligible;
+            return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
+                'Previous Meter and Product Interested cannot be the same for Free Sensor Offer eligibility',
+                true);
+        }
+
+        // Preserve an existing redeemed/active offer; UFP must not issue another
+        // TrialCard member merely because profile fields are updated.
+        if(priorAccount != null &&
+           priorAccount.FreeSensorOfferstatus__c == System.Label.EnrolledandNotRedeemed){
+            prospectiveAccount.FreeSensorOfferstatus__c = priorAccount.FreeSensorOfferstatus__c;
+            return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
+                'Free Sensor Offer is already enrolled');
+        }
+
+        // Match the base Free Sensor Offer prerequisites required before
+        // the configurable ProgramEligibilitySetting__c evaluation. Gender is
+        // intentionally not hard-coded: a business-owned metadata rule may
+        // evaluate it only when the program configuration requires it.
+        if(String.isBlank(prospectiveAccount.LastName) ||
+           birthdate == null ||
+           String.isBlank(prospectiveAccount.InsuranceType__pc) ||
+           String.isBlank(prospectiveAccount.MarketingOptIn__pc)){
+            prospectiveAccount.FreeSensorOfferstatus__c = System.Label.Unknown;
+            return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
+                'Missing information required for Free Sensor Offer eligibility');
+        }
+
+        // A Minor can only enter UFP through the "someone I care for" journey.
+        // Require the complete caregiver evidence before card planning, while
+        // still allowing Screen 2 to save the Account/Enrollment as ineligible.
+        if(isMinor(prospectiveAccount) &&
+           !hasValidCaregiverEvidence(prospectiveAccount)){
+            prospectiveAccount.FreeSensorOfferstatus__c = System.Label.Ineligible;
+            return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
+                'Caregiver details and Dependent Self Certification must be supplied for a Minor');
+        }
+
+        // The website does not send a separate "myself" or "someone I care for"
+        // indicator. An adult care recipient remains a Patient; however, when the
+        // submitted caregiver evidence is complete, use the dependent certification
+        // only in this in-memory metadata evaluation. Do not overwrite the Account's
+        // actual self-certification field or change its Patient/Minor classification.
+        Account eligibilityAccount = getEligibilityEvaluationAccount(prospectiveAccount);
+        List<ProgramEligibilitySetting__c> applicableSettings = getApplicableSettings(eligibilityAccount);
+        if(applicableSettings.isEmpty() ||
+           !criteriaAreMet(eligibilityAccount, applicableSettings)){
+            prospectiveAccount.FreeSensorOfferstatus__c = System.Label.Ineligible;
+            return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
+                'Free Sensor Offer eligibility criteria were not met');
+        }
+
+        // Screen 2 runs its TrialCard preflight before Account DML. The existing
+        // Account Handler normally derives Day 1 enrollment during that DML, so
+        // calculate the same configuration-driven outcome here rather than
+        // requiring the website to send the internal Day1ProgramStatus__c value.
+        Boolean day1WillBeEnrolled = isDay1EnrolledOrEligible(eligibilityAccount);
+        if(day1WillBeEnrolled && meetsUfpEfsoMinimumAge(birthdate, prospectiveAccount)){
+            prospectiveAccount.Day1ProgramStatus__c = System.Label.Enrolled;
+            prospectiveAccount.FreeSensorOfferstatus__c = System.Label.EligibleAndNotOffered;
+            return new Result(true, prospectiveAccount.FreeSensorOfferstatus__c, null);
+        }
+
+        prospectiveAccount.FreeSensorOfferstatus__c = System.Label.Ineligible;
+        return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
+            'Free Sensor Offer program prerequisites were not met');
+    }
+
+    /** Creates a transient Patient eligibility view for a valid adult caregiver journey. */
+    private static Account getEligibilityEvaluationAccount(Account prospectiveAccount){
+        if(!isValidAdultCaregiverPath(prospectiveAccount) ||
+           !String.isBlank(prospectiveAccount.EligibilitySelfCertification__c)){
+            return prospectiveAccount;
+        }
+
+        Account evaluationAccount = prospectiveAccount.clone(false, false, false, false);
+        evaluationAccount.EligibilitySelfCertification__c =
+            prospectiveAccount.DependentSelfCertification__c;
+        return evaluationAccount;
+    }
+
+    /** Recognizes the adult "someone I care for" evidence without changing age-based type. */
+    private static Boolean isValidAdultCaregiverPath(Account prospectiveAccount){
+        return prospectiveAccount != null &&
+            !isMinor(prospectiveAccount) &&
+            hasValidCaregiverEvidence(prospectiveAccount);
+    }
+
+    /** Validates caregiver names, affirmative age consent, and dependent certification. */
+    private static Boolean hasValidCaregiverEvidence(Account prospectiveAccount){
+        return prospectiveAccount != null &&
+            isYes(prospectiveAccount.DependentSelfCertification__c) &&
+            !String.isBlank(prospectiveAccount.Caregiver_First_Name__c) &&
+            !String.isBlank(prospectiveAccount.Caregiver_Last_Name__c) &&
+            isAffirmativeCaregiverAgeConsent(prospectiveAccount.Caregiver_Age_Consent__c);
+    }
+
+    /** Accepts the website's true value and the EC3 Yes value for caregiver age consent. */
+    private static Boolean isAffirmativeCaregiverAgeConsent(String consent){
+        if(String.isBlank(consent)) return false;
+        String normalized = consent.trim().toLowerCase();
+        return normalized == 'yes' || normalized == 'true';
+    }
+
+    /** Returns true only when both supplied UFP products represent the same product. */
+    private static Boolean hasInvalidPreviousMeterProductCombination(Account prospectiveAccount){
+        if(prospectiveAccount == null) return false;
+        if(String.isBlank(prospectiveAccount.PreviousMeterCGMBrand__pc) ||
+           String.isBlank(prospectiveAccount.Product_Interested__c)){
+            return false;
+        }
+        String previousMeter = prospectiveAccount.PreviousMeterCGMBrand__pc.trim();
+        String productInterested = prospectiveAccount.Product_Interested__c.trim();
+        if(previousMeter.equalsIgnoreCase(productInterested)) return true;
+
+        // Preserve the existing Account validation-rule equivalence: the legacy
+        // previous-meter value "FSL2 Plus" is the same product as the website
+        // product value "FreeStyle Libre 2 Plus system".
+        return (previousMeter.equalsIgnoreCase('FSL2 Plus') &&
+                productInterested.equalsIgnoreCase('FreeStyle Libre 2 Plus system')) ||
+            (previousMeter.equalsIgnoreCase('FreeStyle Libre 2 Plus system') &&
+                productInterested.equalsIgnoreCase('FSL2 Plus'));
+    }
+
+    /** Selects Free Sensor Offer metadata by product and adult/minor path. */
+    private static List<ProgramEligibilitySetting__c> getApplicableSettings(Account prospectiveAccount){
+        Map<String, ProgramEligibilitySetting__c> settingMap =
+            ADC_DTP_CustomSettingSingleton.getInstance().getProgramEligibilitySetting();
+        List<ProgramEligibilitySetting__c> settings = new List<ProgramEligibilitySetting__c>();
+
+        if(!isSupportedProduct(prospectiveAccount.Product_Interested__c)){
+            return settings;
+        }
+
+        String requiredProgramType = isMinor(prospectiveAccount)
+            ? System.Label.FreeSensorOfferMinor
+            : System.Label.FreeSensorOffer;
+        for(ProgramEligibilitySetting__c settingRec : settingMap.values()){
+            if(settingRec.ProgramType__c == requiredProgramType){
+                settings.add(settingRec);
+            }
+        }
+        return settings;
+    }
+
+    /** Mirrors the existing Day 1 eligibility branch for a pre-DML UFP Account. */
+    private static Boolean isDay1EnrolledOrEligible(Account prospectiveAccount){
+        if(prospectiveAccount.Day1ProgramStatus__c == System.Label.Enrolled){
+            return true;
+        }
+        if(!isOptedIn(prospectiveAccount.Day1ProgramConsent__pc)){
+            return false;
+        }
+
+        Map<String, ProgramEligibilitySetting__c> settingMap =
+            ADC_DTP_CustomSettingSingleton.getInstance().getProgramEligibilitySetting();
+        List<ProgramEligibilitySetting__c> day1Settings =
+            new List<ProgramEligibilitySetting__c>();
+        String requiredProgramType = isMinor(prospectiveAccount)
+            ? System.Label.Day1Minor
+            : System.Label.Day1;
+
+        for(ProgramEligibilitySetting__c settingRec : settingMap.values()){
+            if(settingRec.ProgramType__c == requiredProgramType){
+                day1Settings.add(settingRec);
+            }
+        }
+        return !day1Settings.isEmpty() &&
+            criteriaAreMet(prospectiveAccount, day1Settings);
+    }
+
+    /**
+     * Evaluates configured criteria without reading the Age__pc formula from a
+     * before-trigger Account record. Trigger records can omit formula values;
+     * DOB is the source of truth for the configured Age__pc rule.
+     */
+    private static Boolean criteriaAreMet(
+        Account prospectiveAccount,
+        List<ProgramEligibilitySetting__c> settings
+    ){
+        List<ProgramEligibilitySetting__c> nonAgeSettings =
+            new List<ProgramEligibilitySetting__c>();
+        List<ProgramEligibilitySetting__c> ageSettings =
+            new List<ProgramEligibilitySetting__c>();
+
+        for(ProgramEligibilitySetting__c settingRec : settings){
+            if(settingRec.FieldName__c == 'Age__pc'){
+                ageSettings.add(settingRec);
+            }else{
+                nonAgeSettings.add(settingRec);
+            }
+        }
+
+        if(!nonAgeSettings.isEmpty() &&
+           ADC_DTP_Util_Common.evaluateCriteriaForRecord(
+               prospectiveAccount,
+               nonAgeSettings
+           ) != System.Label.True){
+            return false;
+        }
+
+        Integer age = calculateAge(getPersonBirthdate(prospectiveAccount));
+        if(age == null) return ageSettings.isEmpty();
+        for(ProgramEligibilitySetting__c ageSetting : ageSettings){
+            if(!matchesAgeRule(age, ageSetting)) return false;
+        }
+        return true;
+    }
+
+    /** Evaluates the configured integer Age__pc comparison using the DOB-derived age. */
+    private static Boolean matchesAgeRule(
+        Integer age,
+        ProgramEligibilitySetting__c ageSetting
+    ){
+        if(ageSetting == null || String.isBlank(ageSetting.Value__c)) return false;
+        Integer targetAge;
+        try{
+            targetAge = Integer.valueOf(ageSetting.Value__c.trim());
+        }catch(Exception ex){
+            return false;
+        }
+
+        String operatorValue = String.isBlank(ageSetting.Operator__c)
+            ? '=' : ageSetting.Operator__c.trim();
+        if(operatorValue == '>') return age > targetAge;
+        if(operatorValue == '>=') return age >= targetAge;
+        if(operatorValue == '<') return age < targetAge;
+        if(operatorValue == '<=') return age <= targetAge;
+        if(operatorValue == '!=' || operatorValue == '<>') return age != targetAge;
+        return age == targetAge;
+    }
+
+    /** Restricts UFP eFSO processing to four approved products and the legacy FSL2 Plus alias. */
+    private static Boolean isSupportedProduct(String productInterest){
+        return productInterest == 'FreeStyle Libre 2 system' ||
+            productInterest == 'FreeStyle Libre 3 system' ||
+            productInterest == 'FreeStyle Libre 2 Plus system' ||
+            productInterest == 'FreeStyle Libre 3 Plus system' ||
+            productInterest == 'FSL2 Plus';
+    }
+
+    /** Treats only the explicit affirmative consent as accepted for the Minor path. */
+    private static Boolean isYes(String value){
+        return !String.isBlank(value) && value.trim().equalsIgnoreCase('Yes');
+    }
+
+    /** Treats the configured and website spellings of Opt-In as the same consent. */
+    private static Boolean isOptedIn(String consent){
+        if(String.isBlank(consent)) return false;
+        String normalized = consent.replace('-', '').replace(' ', '').toLowerCase();
+        String configured = String.isBlank(System.Label.Opt_in)
+            ? ''
+            : System.Label.Opt_in.replace('-', '').replace(' ', '').toLowerCase();
+        return normalized == 'optin' || normalized == configured;
+    }
+
+    /** Uses DOB, not website journey, CustomerType, or Record Type, for the Minor path. */
+    private static Boolean isMinor(Account prospectiveAccount){
+        return prospectiveAccount != null &&
+            getPersonBirthdate(prospectiveAccount) != null &&
+            getPersonBirthdate(prospectiveAccount) > Date.today().addYears(-18);
+    }
+
+    /** Reads the standard Person Account DOB only when it is exposed in this org's schema. */
+    private static Date getPersonBirthdate(Account prospectiveAccount){
+        if(prospectiveAccount == null ||
+           !Account.SObjectType.getDescribe().fields.getMap().containsKey('PersonBirthdate')){
+            return null;
+        }
+        Object value = prospectiveAccount.get('PersonBirthdate');
+        return value instanceof Date ? (Date)value : null;
+    }
+
+    /** Calculates age from the submitted date of birth without depending on a formula field refresh. */
+    private static Integer calculateAge(Date birthDate){
+        Date todayDate = Date.today();
+        Integer age = todayDate.year() - birthDate.year();
+        if(todayDate.month() < birthDate.month() ||
+           (todayDate.month() == birthDate.month() && todayDate.day() < birthDate.day())){
+            age--;
+        }
+        return age;
+    }
+
+    /** Applies the approved minimum age: Minor >= 2 years and Patient > 4 years. */
+    private static Boolean meetsUfpEfsoMinimumAge(Date birthDate, Account prospectiveAccount){
+        Integer age = calculateAge(birthDate);
+        if(age == null) return false;
+        return isMinor(prospectiveAccount) ? age >= 2 : age > 4;
+    }
+}

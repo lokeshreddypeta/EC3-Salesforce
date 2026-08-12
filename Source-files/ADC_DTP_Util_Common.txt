@@ -1,0 +1,1155 @@
+/**
+ *@description Utility Class for Common Objects
+ **/
+
+public class ADC_DTP_Util_Common {
+
+  static {
+    ADC_Lib_DebugManager.push('Class :: ADC_DTP_Util_Common');
+  }
+
+  public static Boolean runOnce = true;
+  public static Boolean updatePrimAddAccountOnce = false;
+
+  //Label
+  public static final String TECHNICALSUPPORT = System.Label.TECHNICALSUPPORT;
+   
+  //Constant
+  public static final String FOPT_IN = 'Opt-In';
+  public static final String FSMS = 'SMS';
+  public static final String FTEXT_MESSAGE = 'Text Message';
+  public static final String FEMAIL = 'Email';
+  public static final String FMAIL = 'Mail';
+  public static final String FLETTER = 'Letter';
+  public static final String FPHONE = 'Phone';
+   
+  /**
+   *@description return record type id 'Case' only
+   *@param String <<caseType>>
+   *@param ID of type account
+   *@return ID
+   **/
+  public static ID createCaseForRequest(String caseType, id accId , String caller ) {
+    ADC_Lib_DebugManager.push('Method :: createCaseForRequest');
+    system.debug('caller -- '+caller);
+    String CaseReason = '';
+   
+    if (caller == System.Label.Rx){
+        CaseReason=System.Label.CaseReason_RxRnewRequest;
+    }
+    else if (caller == System.Label.eSavings_eSample){
+        CaseReason=System.Label.CaseReason_ComboCardRequest;
+    }
+    else if (caller == System.Label.eSaving){
+        CaseReason=System.Label.CaseReason_eSavingRequest;
+    }
+    else if (caller == System.Label.eSample){
+        CaseReason= System.Label.CaseReason_eSampleRequest;
+    }
+    else if(caller == System.Label.eSaving_eSample_Reissue){
+        CaseReason = System.Label.CaseReason_eSavingRequest;//ComboReissueCaseReason;
+    }
+    else if(caller == System.Label.eSaving_Reissue){
+        CaseReason = System.Label.eSavingsReissueRequest;      
+    }
+    else if(caller == System.Label.eSample_Reissue){
+        CaseReason = System.Label.CaseReason_eSampleRequest; //eSampleReissueRequest;
+    }
+    else if(caller == System.Label.PROMOCODE)
+    {
+        CaseReason = System.Label.PromoCaseReason;
+    }
+    else if(caller == System.Label.eFROeCard)
+    {
+        CaseReason = System.Label.eFROCaseStatus;
+    }
+    try {
+    case newCase = new case ();
+    string openCaseId = searchCaseForAccount(accId);
+    system.debug('openCaseId -- '+openCaseId);
+    system.debug('accId-- '+accId);
+    if (openCaseId == System.Label.NA) {
+      newCase.AccountId = accId;
+      newCase.RecordTypeid = getRecordType(System.Label.LibreCustomerCaseRecordType).id;
+      newCase.Type = caseType;
+     
+      //newCase.DispositionReasonCodes__c = Dispositionreason;
+      newCase.DispositionReasonCodes__c = System.label.ProblemResolved; //Need to map disposition reason code
+      newCase.CaseReason__c = CaseReason;
+      system.debug('CaseReason -- '+CaseReason);
+      //newCase.Origin = System.Label.Email;
+     
+     
+        Id profileId=userinfo.getProfileId();
+        String profileName=[Select Id,Name from Profile where Id=:profileId].Name;
+        system.debug('ProfileName'+profileName);
+       
+        if(ProfileName == system.label.CommercialWebsiteIntegration){
+            newCase.Origin = System.Label.Website;
+            newCase.Status = system.label.CaseClosed;
+            newCase.RecordTypeid = getRecordType(System.Label.Closed_Case_Record_Type).id;
+        }else if(ProfileName == system.label.OneStepIntegration){newCase.Origin = System.Label.InternalCallCenterTransfer;}
+     
+     
+      insert newCase;
+     
+      return newCase.id;
+    } else {
+       
+       case c = new case();
+        c=[Select id,CaseNumber, AccountId,Type,DispositionReasonCodes__c,Reason,CaseReason__c from case where id = :openCaseId];
+       
+        if(c.CaseReason__c!=null && !(c.CaseReason__c).contains(CaseReason)){
+            c.CaseReason__c = c.CaseReason__c +';'+ CaseReason ;
+            //System.debug('New Case reason is ---> '+ c.CaseReason__c);
+            update c;
+        }else if(c.CaseReason__c == null){
+            c.CaseReason__c =CaseReason ;
+            update c;
+        }
+       
+       
+        return openCaseId;
+       
+       
+    }
+    } catch (exception ex) {
+      ADC_Lib_DebugManager.debugException(ex);
+      ADC_Lib_DebugManager.popAll();
+      return null;
+    }
+  }
+
+  /**
+   *@description return record type id 'Case' only
+   *@param ID of type account
+   *@return string
+   **/
+  public static string searchCaseForAccount(ID accId) {
+    ADC_Lib_DebugManager.push('Method :: searchCaseForAccount');
+
+    try {
+      //Logic to search for open cases
+      list <case >openCaseList = new list <case >();
+      if (accId != null) {
+        Datetime previousDate = System.now().addHours(24 * -1);
+        openCaseList = [select id, Status, CreatedDate, accountid from
+        case where accountid = :
+          accId and Status = : System.Label.Open and CreatedDate > : previousDate
+        ];
+        if (openCaseList.size() > 0)
+          return openCaseList[0].id;
+      }
+   
+      return System.Label.NA;
+    } catch (exception ex) {
+      ADC_Lib_DebugManager.debugException(ex);
+      ADC_Lib_DebugManager.popAll();
+      return null;
+    }
+  }
+
+  public static list < HCP__c > getHCPRecordList(string fName, string lName, string practiceName, string city, string State, string zip ) {
+
+    ADC_Lib_DebugManager.push('Method :: getHCPies');
+
+    try{
+      list < HCPRecord > hcpRecordList = new list < HCPRecord > ();
+      list < HCP__c > returnHCPList = new list < HCP__c > ();
+     
+            if(fName != null && fName.equalsIgnoreCase('null')) fName = '';
+            if(lName != null && lName.equalsIgnoreCase('null')) lName = '';
+            if(practiceName != null && practiceName.equalsIgnoreCase('null')) practiceName = '';
+            if(city != null && city.equalsIgnoreCase('null')) city = '';
+            if(State != null && (State.equalsIgnoreCase('null') || State.equalsIgnoreCase('--none--'))) State = '';
+            if(zip != null && zip.equalsIgnoreCase('null')) zip = '';
+     
+
+           
+            //system.debug('fName --' +fName);
+      //system.debug('lName --' +lName);
+      //system.debug('practiceName --' +practiceName);
+      //system.debug('city --' +city);
+      //system.debug('State --' +State);
+      //system.debug('zip --' +zip);
+
+
+      Integer count = 0;
+      Integer count1 = 0;
+     
+      String hcpQuery = 'select id,PhysicianTitle__c,PhysicianFax__c,HCPPracticeName__c,PhysicianSpecialtyDescription__c,PhysicianFirstName__c,PhysicianMiddleName__c,PhysicianLastName__c,PrimaryCity__c,PrimaryStreet__c,PhysicianEmail__c,PhysicianPhone__c,HCP_Source__c,PrimaryStateProvince__c,PrimaryZipPostalCode__c,NPINumber__c,PrimaryCountry__c,SecondaryCity__c,SecondaryStateProvince__c,SecondaryStreet__c,SecondaryZipPostalCode__c,SecondaryCountry__c,HCPDoNotCall__c from HCP__c where ((';
+     
+      if (!String.isblank(fName)) {
+        hcpquery = hcpquery + '((PhysicianFirstName__c LIKE \'' + fName + '%\')';
+        count = 1;
+      }
+
+      if (!String.isblank(lName)) {
+        if (count == 1) {
+          hcpquery = hcpquery + ' AND (PhysicianLastName__c LIKE \'' + lName + '%\'))';
+        } else {
+          hcpquery = hcpquery + ' (PhysicianLastName__c LIKE \'' + lName + '%\'))';
+          count = 1;
+        }
+      }
+      if (!String.isblank(practiceName)) {
+        if (count == 1) {
+          //hcpquery = hcpquery + 'or (PhysicianSpecialtyDescription__c LIKE \'' + practiceName + '%\')';
+          //hcpquery = hcpquery + ' AND (HCPPracticeName__c LIKE \'' + practiceName + '%\')';
+          hcpquery = hcpquery + ' OR (HCPPracticeName__c LIKE \'' + practiceName + '%\')';
+        } else {
+          //hcpquery = hcpquery + ' (PhysicianSpecialtyDescription__c LIKE \'' + practiceName + '%\')';
+          hcpquery = hcpquery + ' (HCPPracticeName__c LIKE \'' + practiceName + '%\')';
+        }
+      }
+     
+      if ((String.isBlank(fName) && String.isBlank(lName) && String.isBlank(practiceName)) || (String.isBlank(city) && String.isBlank(state) && string.isBlank(zip))){
+        //hcpquery=hcpquery+')and(';
+        //system.debug('fname,lname,pname are blank');
+      }else {
+        hcpquery = hcpquery + ') AND (';
+      }
+     
+      if (!String.isblank(city)) {
+        if (!String.isblank(state)) {
+          hcpquery = hcpquery + '((PrimaryCity__c LIKE \'' + city + '%\' AND PrimaryStateProvince__c LIKE \'' + state + '\') OR (SecondaryCity__c LIKE \'' + city + '%\' AND SecondaryStateProvince__c LIKE \'' + state + '\'))';
+          count1 = 1;
+        }
+      }
+     
+      if (!String.isBlank(zip)) {
+        if (count1 == 1) {
+          hcpquery = hcpquery + ' AND ((PrimaryZipPostalCode__c LIKE \'' + zip + '%\') OR (SecondaryZipPostalCode__c LIKE \'' + zip + '%\'))';
+        } else {
+          hcpquery = hcpquery + '((PrimaryZipPostalCode__c LIKE \'' + zip + '%\') OR (SecondaryZipPostalCode__c LIKE \'' + zip + '%\'))';
+        }
+      }
+     
+      hcpquery = hcpquery + ')) ORDER BY PhysicianLastName__c limit 50000';
+      system.debug('hcpquery  --' +hcpquery );
+      //if(Test.isRunningTest())
+      List < HCP__c > HCPList = Database.query(hcpquery);  
+
+      System.debug('#########################   ' + HCPList.size() + '$$$$$$$$$$$$$$  ' + HCPList);
+
+      count = 0;
+      count1 = 0;
+      List < contact > HCPformBusinessAccountContact = new list<contact>();
+      if(HCPList == null || HCPList.isEmpty()){
+        String bacQuery = 'select id,Name,title,fax,Practice_Name__c,email,phone, MailingStreet, MailingCity, MailingState, MailingPostalCode,Account.NPINumber__c,account.recordtype.name,firstname,lastname,MailingCountry, MailingLatitude, MailingLongitude, OtherStreet, OtherCity, OtherState, OtherPostalCode,account.IsPersonAccount,OtherCountry, OtherLatitude, OtherLongitude,DoNotCall from contact where (account.IsPersonAccount=false and DoNotCall=false) and (';
+       
+        if (!String.isblank(fName)) {
+          bacquery = bacquery + '((firstname LIKE \'' + fName + '%\')';
+          count = 1;
+        }
+   
+        if (!String.isblank(lName)) {
+          if (count == 1) {
+            bacquery = bacquery + ' AND (lastname LIKE \'' + lName + '%\'))';
+          } else {
+            bacquery = bacquery + ' (lastname LIKE \'' + lName + '%\'))';
+            count = 1;
+          }
+        }
+       
+        if (!String.isblank(practiceName)) {
+          if (count == 1) {
+            //bacquery = bacquery + ' AND (Practice_Name__c LIKE \'' + practiceName + '%\')';
+            bacquery = bacquery + ' OR (Practice_Name__c LIKE \'' + practiceName + '%\')';
+          } else {
+            bacquery = bacquery + ' (Practice_Name__c LIKE \'' + practiceName + '%\')';
+          }
+        }
+       
+        if ((String.isBlank(fName) && String.isBlank(lName) && String.isBlank(practiceName)) || (String.isBlank(city) && String.isBlank(state) && string.isBlank(zip))) {
+          //bacquery=bacquery+')and(';
+          //system.debug('fname,lname,pname are blank');
+        } else {
+          bacquery = bacquery + ') AND (';
+        }
+       
+        if (!String.isblank(city)) {
+          if (!String.isblank(state)) {
+            bacquery = bacquery + '((MailingCity LIKE \'' + city + '%\' AND MailingState LIKE \'' + state + '\') OR (OtherCity LIKE \'' + city + '%\' AND OtherState LIKE \'' + state + '%\'))';
+            count1 = 1;
+          }
+        }
+       
+        if (!String.isBlank(zip)) {
+          if (count1 == 1) {
+            bacquery = bacquery + 'AND ((MailingPostalCode LIKE \'' + zip + '%\') OR (OtherPostalCode LIKE \'' + zip + '%\'))';
+          } else {
+            bacquery = bacquery + '((MailingPostalCode LIKE \'' + zip + '%\') OR (OtherPostalCode LIKE \'' + zip + '%\'))';
+          }
+        }
+       
+        bacquery = bacquery + ') ORDER BY lastname limit 50000';
+        //system.debug('bacquery business account query --' +bacquery);
+       
+        HCPformBusinessAccountContact  = Database.query(bacquery);
+      }
+     
+      //
+      // Process the results and build return HCP list
+      //
+      if (HCPList != null && !HCPList.isEmpty()) {
+        for (HCP__c hcpRec: HCPList) {
+          string hcpName = '';
+          string hcpfName = '';
+          string hcplName = '';
+          string hcpPName = '';
+          string hcpSpeciality ='';
+          string hcpfax = '';
+         
+          if (hcpRec.PhysicianTitle__c != null) {
+            //We do not need to add Title to be added to the HCP name .
+            //hcpfName = hcpRec.PhysicianTitle__c;
+            //hcpName = hcpRec.PhysicianTitle__c;
+          }
+         
+          if (hcpRec.PhysicianFirstName__c != null) {
+            hcpfName += hcpRec.PhysicianFirstName__c;
+            hcpName += hcpRec.PhysicianFirstName__c;
+          }
+         
+          if (hcpRec.PhysicianSpecialtyDescription__c != null) hcpSpeciality += hcpRec.PhysicianSpecialtyDescription__c;
+          if (hcpRec.HCPPracticeName__c!= null) hcpPName += hcpRec.HCPPracticeName__c;
+         
+          if (hcpRec.PhysicianLastName__c != null) {
+            hcplName += hcpRec.PhysicianLastName__c;
+            hcpName = hcpName + ' ' + hcpRec.PhysicianLastName__c;
+          }
+         
+          if (hcpRec.PhysicianFax__c!= null) {
+            hcpfax= hcpRec.PhysicianFax__c;
+          }
+   
+          string npi = '';
+          if (hcpRec.NPINumber__c != null) npi = hcpRec.NPINumber__c;
+   
+          string email = '';
+          if (hcpRec.PhysicianEmail__c != null) email = hcpRec.PhysicianEmail__c;
+   
+          string phone = '';
+          if (hcpRec.PhysicianPhone__c != null) phone = hcpRec.PhysicianPhone__c;
+   
+          string primaryAddressKey = '';
+          string secondaryAddressKey = '';
+         
+          if(hcpRec.PrimaryCity__c != null && hcpRec.PrimaryCity__c != '' && hcpRec.PrimaryStateProvince__c != null && hcpRec.PrimaryStateProvince__c != '' &&
+                    hcpRec.PrimaryZipPostalCode__c != null && hcpRec.PrimaryZipPostalCode__c != '' && hcpRec.PrimaryCountry__c != null && hcpRec.PrimaryCountry__c != '' &&
+                    hcpRec.PrimaryStreet__c != null && hcpRec.PrimaryStreet__c != '')
+          {
+              primaryAddressKey = '' + hcpRec.PrimaryCity__c + hcpRec.PrimaryStateProvince__c + hcpRec.PrimaryZipPostalCode__c + hcpRec.PrimaryCountry__c + hcpRec.PrimaryStreet__c;
+          }
+       
+          if(hcpRec.SecondaryCity__c != null && hcpRec.SecondaryCity__c != '' && hcpRec.SecondaryStateProvince__c != null && hcpRec.SecondaryStateProvince__c != '' &&
+                    hcpRec.SecondaryZipPostalCode__c != null && hcpRec.SecondaryZipPostalCode__c != '' && hcpRec.SecondaryCountry__c != null && hcpRec.SecondaryCountry__c != '' && hcpRec.SecondaryStreet__c != null && hcpRec.SecondaryStreet__c != '')
+          {
+            secondaryAddressKey = '' + hcpRec.SecondaryCity__c + hcpRec.SecondaryStateProvince__c + hcpRec.SecondaryZipPostalCode__c + hcpRec.SecondaryCountry__c + hcpRec.SecondaryStreet__c;
+          }
+          if(primaryAddressKey != '' && secondaryAddressKey != ''){
+            if (!primaryAddressKey.equalsIgnoreCase(secondaryAddressKey)) {
+              hcpRecordList.add(new HCPRecord(hcpName, hcpfName, hcplName, hcpPName, email, phone, hcpRec.SecondaryStreet__c, hcpRec.SecondaryStateProvince__c, hcpRec.SecondaryCity__c, hcpRec.SecondaryCountry__c, hcpRec.SecondaryZipPostalCode__c, hcpRec.HCPDoNotCall__c, npi,hcpSpeciality,hcpfax));
+            }
+          }
+   
+          hcpRecordList.add(new HCPRecord(hcpName, hcpfName, hcplName, hcpPName, email, phone, hcpRec.PrimaryStreet__c, hcpRec.PrimaryStateProvince__c, hcpRec.PrimaryCity__c, hcpRec.PrimaryCountry__c, hcpRec.PrimaryZipPostalCode__c, hcpRec.HCPDoNotCall__c, npi,hcpSpeciality,hcpfax ));
+          //System.debug('------  ' + hcpRecordList.size() + '   ------->' + hcpRecordList);
+        }
+      }else if (HCPformBusinessAccountContact.size() > 0 && (HCPList == null || HCPList.isEmpty())) {
+        for (contact businesshcpRec: HCPformBusinessAccountContact) {
+   
+          string hcpName = '';
+          if (businesshcpRec.Name != null) hcpName = businesshcpRec.Name;
+   
+          string hcpfName = '';
+          string hcplName = '';
+          string hcpPName = '';
+          string hcpfax = '';
+   
+          //if (businesshcpRec.title != null) hcpfName = businesshcpRec.title;
+          if (businesshcpRec.firstname != null) hcpfName += businesshcpRec.firstname;
+          if (businesshcpRec.Practice_Name__c != null) hcpPName += businesshcpRec.Practice_Name__c;
+          if (businesshcpRec.lastname != null) hcplName += businesshcpRec.lastname;
+          if (businesshcpRec.fax != null) hcpfax += businesshcpRec.fax;
+   
+          string npi = '';
+          if (businesshcpRec.Account.NPINumber__c != null) npi = businesshcpRec.Account.NPINumber__c;
+
+          string email = '';
+          if (businesshcpRec.email != null) email = businesshcpRec.email;
+
+          string phone = '';
+          if (businesshcpRec.phone != null) phone = businesshcpRec.phone;
+
+          string primaryAddressKey = '';
+          string secondaryAddressKey = '';
+   
+          //system.debug('primaryAddressKey --' +primaryAddressKey);
+          //system.debug('secondaryAddressKey --' +secondaryAddressKey);
+          if(businesshcpRec.MailingCity != null && businesshcpRec.MailingCity != '' && businesshcpRec.MailingState != null && businesshcpRec.MailingState != '' &&
+                  businesshcpRec.MailingPostalCode != null && businesshcpRec.MailingPostalCode != '' && businesshcpRec.MailingCountry != null && businesshcpRec.MailingCountry != '' && businesshcpRec.MailingStreet != null && businesshcpRec.MailingStreet != '')
+          {
+            primaryAddressKey = '' + businesshcpRec.MailingCity + businesshcpRec.MailingState + businesshcpRec.MailingPostalCode + businesshcpRec.MailingCountry + businesshcpRec.MailingStreet;
+          }
+       
+          if(businesshcpRec.OtherCity != null && businesshcpRec.OtherCity != '' && businesshcpRec.OtherState != null && businesshcpRec.OtherState != '' &&
+                  businesshcpRec.OtherPostalCode != null && businesshcpRec.OtherPostalCode != '' && businesshcpRec.OtherCountry != null && businesshcpRec.OtherCountry != '' &&
+                    businesshcpRec.OtherStreet != null && businesshcpRec.OtherStreet != '')
+          {
+            secondaryAddressKey = '' + businesshcpRec.OtherCity + businesshcpRec.OtherState + businesshcpRec.OtherPostalCode + businesshcpRec.OtherCountry + businesshcpRec.OtherStreet;
+          }
+       
+          if(primaryAddressKey != '' && secondaryAddressKey != ''){
+            if (!primaryAddressKey.equalsIgnoreCase(secondaryAddressKey)) {
+              hcpRecordList.add(new HCPRecord(hcpName, hcpfName, hcplName, hcpPName, email, phone, businesshcpRec.OtherStreet, businesshcpRec.OtherState, businesshcpRec.OtherCity, businesshcpRec.OtherCountry, businesshcpRec.OtherPostalCode, businesshcpRec.DoNotCall, npi,null,hcpfax));
+            }
+          }
+          hcpRecordList.add(new HCPRecord(hcpName, hcpfName, hcplName, hcpPName, email, phone, businesshcpRec.MailingStreet, businesshcpRec.MailingState, businesshcpRec.MailingCity, businesshcpRec.MailingCountry, businesshcpRec.MailingPostalCode, businesshcpRec.DoNotCall, npi,null,hcpfax));
+        }
+      }
+
+      //system.debug('hcpRecordList --' +hcpRecordList);
+      for (HCPRecord hcpWrapRec: hcpRecordList) {
+        returnHCPList.add(new HCP__c(name = hcpWrapRec.name,
+        PhysicianFirstName__c = hcpWrapRec.fname,
+        PhysicianLastName__c = hcpWrapRec.lname,
+        HCPPracticeName__c = hcpWrapRec.pname,
+        PhysicianSpecialtyDescription__c = hcpWrapRec.speciality,
+        PrimaryCity__c = hcpWrapRec.city,
+        PhysicianEmail__c = hcpWrapRec.email,
+        NPINumber__c = hcpWrapRec.npi,
+        PhysicianPhone__c = hcpWrapRec.phone,
+        PrimaryStateProvince__c = hcpWrapRec.state,
+        PrimaryZipPostalCode__c = hcpWrapRec.zip,
+        PrimaryStreet__c = hcpWrapRec.street,
+        HCPDoNotCall__c = hcpWrapRec.doNotContact,
+        PrimaryCountry__c = hcpWrapRec.country,
+        PhysicianFax__c = hcpWrapRec.hcpfax));
+      }
+      system.debug('returnHCPList --' + returnHCPList);
+      return returnHCPList;
+    }catch (exception ex) {
+      ADC_Lib_DebugManager.debugException(ex);
+      ADC_Lib_DebugManager.popAll();
+      return null;
+    }
+  }
+   
+    public static List<Pharmacy__c> getPharmacyRecordList(string city,string State,string zip,string preferredPharmacy,string zipForNearByZips){
+       
+        ADC_Lib_DebugManager.push('Method :: getPharmacyRecordList');
+       
+ 
+    List<Pharmacy__c> pharmacyList = new List<Pharmacy__c>();
+    List<Pharmacy__c> pharmacyReturnList = new List<Pharmacy__c>();
+    List<ADC_DTP_PharmacyWrapper> pharmacyWrapper = new List<ADC_DTP_PharmacyWrapper>();
+           
+    if(city != null && city.equalsIgnoreCase('null')) city = '';
+    if(State != null && (State.equalsIgnoreCase('null') || State.equalsIgnoreCase('--none--'))) State = '';
+    if(zip != null && zip.equalsIgnoreCase('null')) zip = '';
+   
+    System.debug('City--State--Zip--:: ' + city + '--' + state + '--' + zip);
+
+    String soql = 'SELECT id,Name,PharmacyCity__c,PharmacyState__c,NPI__c,PharmacyAddress__c,PharmacyEmail__c, PharmacyPhone__c, PharmacyZip__c from Pharmacy__c ' +
+            ' WHERE ParticipatingPharmacy__c = true AND ' ;
+           
+    if(city != '' && state != '' && zip != ''){
+      city=city+'%';
+      state=state+'%';
+      zip=zip+'%';
+      soql += '((PharmacyCity__c LIKE \'' + city + '\' AND PharmacyState__c LIKE \'' +  state + '\')';
+      soql += ' OR PharmacyZip__c LIKE \'' + zip + '\')';
+     
+    }else if(city != '' && state != ''){
+      city=city+'%';
+      state=state+'%';
+     
+      soql += '(PharmacyCity__c LIKE \'' + city + '\' AND PharmacyState__c LIKE \'' +  state + '\')';
+     
+    }else if(zip != ''){
+      zip=zip+'%';
+      soql += ' PharmacyZip__c LIKE \'' + zip + '\'';
+    }          
+   
+    soql += ' ORDER BY name DESC LIMIT 50000';
+   
+    System.debug('soql:: ' + soql);
+   
+    pharmacyList = Database.query(soql);
+   
+    /**pharmacyList = [select id,Name,PharmacyCity__c,PharmacyState__c,NPI__c,PharmacyAddress__c,
+              PharmacyEmail__c, PharmacyPhoneNumber__c, PharmacyZip__c
+              from Pharmacy__c where ((PharmacyCity__c LIKE :city AND PharmacyState__c LIKE :state) OR PharmacyZip__c LIKE: zip)
+              order by name DESC limit 50000];
+    */
+   
+    if(pharmacyList.isEmpty()){
+      set<string> nearByZipCodes = new set<string>();
+      decimal numberOfNearestZips = 2;
+         System.debug('zipForNearByZips ::: ' + zipForNearByZips);
+            if((zipForNearByZips != null && zipForNearByZips != '') && String.ValueOf(zipForNearByZips).isNumeric()){
+        Decimal zipRec = Decimal.valueOf(String.valueOf(zipForNearByZips));
+              System.debug('zipRec ::: ' + zipRec);    
+        while(numberOfNearestZips != 0){
+          nearByZipCodes.add(String.valueOf(zipRec+numberOfNearestZips));
+          nearByZipCodes.add(String.valueOf(zipRec-numberOfNearestZips));
+          numberOfNearestZips--;
+        }
+      }
+            System.debug('nearByZipCodes ::: ' + nearByZipCodes);
+     
+      Integer index = 0;
+      if(zipForNearByZips != null && zipForNearByZips.startsWith('0')){
+        for(String nearByZip : nearByZipCodes){
+                    nearByZipCodes.remove(nearByZip);
+          nearByZip = '0' + nearByZip;
+          nearByZipCodes.add(nearByZip);
+          index++;
+        }
+      }
+      if(nearByZipCodes.size()>0){
+        pharmacyList = [select id,Name,PharmacyCity__c,PharmacyState__c,NPI__c,PharmacyAddress__c,
+              PharmacyEmail__c, PharmacyPhone__c, PharmacyZip__c
+              from Pharmacy__c where ParticipatingPharmacy__c = true and PharmacyZip__c IN: nearByZipCodes
+              order by name DESC limit 50000];
+      }
+    }
+   
+    for(Pharmacy__c ph: pharmacyList){
+      pharmacyWrapper.add(new ADC_DTP_PharmacyWrapper(ph,preferredPharmacy));
+    }
+    pharmacyWrapper.sort();
+   
+    for(ADC_DTP_PharmacyWrapper ph: pharmacyWrapper){
+      pharmacyReturnList.add(ph.pharmacy);
+    }
+    return pharmacyReturnList;        
+    }
+ 
+  public class HCPRecord {
+    string name;
+    string fname;
+    string lname;
+    string pname;
+    string email;
+    string phone;
+    string street;
+    string state;
+    string city;
+    string country;
+    string zip;
+    string npi;
+    string speciality;
+    string hcpfax;
+    boolean doNotContact;
+
+    public HCPRecord(string name, string fname1, string lname1, string pname1, string email1, string phone1, string street1, string state1, string city1, string country1, string zip1, boolean doNotContact1, string npi1, string speciality1,string hcpfax1) {
+      this.name = name;
+      email = email1;
+      fname = fname1;
+      phone = phone1;
+      lname = lname1;
+      pname = pname1;
+      street = street1;
+      state = state1;
+      city = city1;
+      country = country1;
+      zip = zip1;
+      doNotContact = doNotContact1;
+      npi = npi1;
+      speciality = speciality1;
+      hcpfax = hcpfax1;
+    }
+  }
+   
+    public static recordType getRecordType(String recTypeDevName)
+    {
+        recordType rt = new recordType();
+        rt = [SELECT Name, Id from RecordType WHERE DeveloperName = :recTypeDevName];
+        return rt;
+    }
+   
+    public static void searchOrCreateBusinessAccOrContactForRx(string hcpCity, string hcpFirstName, string hcpLastName,
+                                                string hcpState, string hcpZip, string hcpPractice, list<Rx_Request__c> rxRequestlist, string hcpStreet)
+    {  
+        ADC_Lib_DebugManager.push('Method :: searchOrCreateBusinessAccOrContactForRx');
+
+        try {
+            //system.debug('hcpCity --' +hcpCity);
+            //system.debug('hcpFirstName --' +hcpFirstName);
+            //system.debug('hcpLastName --' +hcpLastName);
+            //system.debug('hcpState --' +hcpState);
+            //system.debug('hcpZip --' +hcpZip);
+            system.debug('hcpPractice --' +hcpPractice);
+            Id businessAccountRecordTypeId = Schema.SObjectType.Account.getRecordTypeInfosByName().get(system.label.BusinessAccountUSDGM).getRecordTypeId();
+            list<Account> HCPAccountList = new list<account>();
+            list<Contact> HCPContactList = new list<contact>();
+           
+            if(hcpPractice == null || String.isEmpty(hcpPractice)) hcpPractice = system.label.UnknownHCPPractice;
+           
+            HCPAccountList = [Select id,name,recordtypeId from account where name = :hcpPractice
+                                and recordtypeId = :businessAccountRecordTypeId];
+            if(HCPAccountList.size()>0)
+            {
+                HCPContactList = [select id,Name from contact where account.IsPersonAccount=false and account.name =:hcpPractice and
+                                    account.recordtypeId =: businessAccountRecordTypeId and firstname =:hcpFirstName and
+                                    lastname =:hcpLastName and Practice_Name__c =:hcpPractice and MailingCity =:hcpCity and
+                                    MailingState =:hcpState and MailingPostalCode =:hcpZip and MailingStreet=:hcpStreet];
+               
+                if(HCPContactList.size()>0){
+                    //Do not do any thing
+                    for(Rx_Request__c  rxRequest: rxRequestlist) rxRequest.HCPContact__c = HCPContactList[0].id;
+                    update rxRequestlist;
+                }
+                else
+                {
+                    Account HCPAccount = new Account();
+                    HCPAccount = HCPAccountList[0];
+                    contact hcpContact = new contact(
+                                                        accountId = HCPAccount.id,
+                                                        firstname = hcpFirstName,
+                                                        lastname=hcpLastName,
+                                                        Practice_Name__c = hcpPractice,
+                                                        MailingCity = hcpCity,
+                                                        MailingState= hcpState,
+                                                        MailingPostalCode=hcpZip,
+                                                        MailingStreet = hcpStreet
+                                                    );
+                    insert  hcpContact;
+                    for(Rx_Request__c  rxRequest: rxRequestlist){
+                        rxRequest.HCPContact__c = hcpContact.id;
+                        rxRequest.HCPAccount__c = HCPAccount.id;
+                    }
+                    update rxRequestlist;
+                    //system.debug('hcpContact 1--' +hcpContact.id);
+                }
+            }else{
+                Account HCPAccount = new Account(
+                                                    Name = hcpPractice,
+                                                    recordtypeId = businessAccountRecordTypeId
+                                                );
+                insert HCPAccount;
+                system.debug('HCPAccount 1--' +HCPAccount.id);
+               
+                contact hcpContact = new contact(
+                                                    accountId = HCPAccount.id,
+                                                    firstname = hcpFirstName,
+                                                    lastname=hcpLastName,
+                                                    Practice_Name__c = hcpPractice,
+                                                    MailingCity = hcpCity,
+                                                    MailingState= hcpState,
+                                                    MailingPostalCode=hcpZip,
+                        MailingStreet = hcpStreet
+                                                );
+                insert  hcpContact;
+                for(Rx_Request__c  rxRequest: rxRequestlist){
+                    rxRequest.HCPContact__c = hcpContact.id;
+                    rxRequest.HCPAccount__c = HCPAccount.id;
+                }
+                update rxRequestlist;
+                system.debug('hcpContact 2--' +hcpContact.id);
+            }
+        } catch (exception ex) {
+
+          ADC_Lib_DebugManager.debugException(ex);
+          ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+    public static map<string,string> getRxEligiblity(account acc,String sensor, String reader,
+                                                                        string hcpCity, string hcpEmail, string hcpFirstName, string hcpLastName, string hcpNPI, string hcpPhone,
+                                                string hcpState, string hcpZip, string hcpPractice)
+    {
+        //system.debug('sensor --' +sensor);
+        //system.debug('reader --' +reader);
+        ADC_Lib_DebugManager.push('Method :: getRxEligiblity');
+        map<string,string> returnStringMap = new map<string,string>();
+        try {
+           
+            returnStringMap.put(system.label.sensorEligiblity,system.label.NA);
+            returnStringMap.put(system.label.readerEligiblity,system.label.NA);
+           
+           
+            List<UserRole> Tier1RoleIdList = new List<UserRole>([SELECT Id FROM UserRole WHERE Name=:System.Label.RoleNameTier1]);
+           
+            set<string> rxPendingStatusSet = new set<string>();
+            for(string statusRec : system.label.RxPendingStatus.split(';')) rxPendingStatusSet.add(statusRec);
+           
+           
+            //Sensor Eligibility Check
+            if(sensor != null && sensor != ''){
+                if(sensor == system.label.RxNone){
+                    returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                }else{
+                    List<Rx_Request__c> relatedRxRequestsSensor = new List<Rx_Request__c>();
+                    relatedRxRequestsSensor = [SELECT id, Dateofrequest__c,createddate,CustomerName__c,Status__c,AuthEndDate__c,RxRSignedDate__c,lastmodifiedDate,
+                    PrescriptionSensor__c,CityHCP__c,StateHCP__c,ZipHCP__c,PhoneNumberHCP__c ,NPIHCP__c,SensorQty__c,ReaderQty__c,AuthActiveDate__c,
+                    HCPLastName__c,NameHCP__c, EmailHCP__c FROM Rx_Request__c WHERE CustomerName__c = :acc.id AND PrescriptionSensor__c =: system.label.RxRSensor order by lastmodifiedDate DESC];
+               
+                    if(relatedRxRequestsSensor.size() == 0){
+                        returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                    }else{
+                        userRole currentUserRole = new userRole();
+                        currentUserRole = [SELECT Id,name FROM UserRole WHERE id=:userInfo.getUserRoleId() limit 1];
+                       
+                        //Process N number of sensor requests in given period
+                        integer validYears =  integer.valueOf(ADC_DTP_CustomSettingSingleton.getInstance().getRxEligibilityListSetting().get(System.Label.Rx_Retrieval).ValidYearsforSensorReissue__c);
+                       
+                        integer sensorReIssueQty =  integer.valueOf(ADC_DTP_CustomSettingSingleton.getInstance().getRxEligibilityListSetting().get(System.Label.Rx_Retrieval).SensorReIssueQty__c);
+                        Date YearBackDate;
+                        if(!Test.isRunningTest())
+                            YearBackDate= Date.newInstance(system.today().year()-validYears, system.today().month(), system.today().Day());
+                        else
+                        {
+                            YearBackDate = System.today();
+                        }
+                        decimal sensorQty = 0;
+                       
+                        for(Rx_Request__c rxRec: relatedRxRequestsSensor){
+                            if(system.label.RxCompleteStatus.contains(rxRec.Status__c) && rxRec.RxRSignedDate__c>YearBackDate){
+                                if(rxRec.SensorQty__c != null)
+                                    sensorQty += rxRec.SensorQty__c;
+                                }
+                        }
+                       
+                        /*if(sensorQty < sensorReIssueQty){
+                            returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                        }else if(system.label.RxREligibleOverrideRole.contains(currentUserRole.name)){
+                            returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                        }else{
+                            returnStringMap.put(system.label.sensorEligiblity,system.label.RxRSensorNotEligibleMsg);
+                        }*/
+                       
+                       
+                        //Get latest RxR Request - Determine the eligibility based on RxR Status and current user logged in
+                        /**
+                        If Most recent is NOT COMPLETED then do not accept new RxR                          
+                        If Most recent is FAILED then unless HCP information is updated (Judy to provide additional information)                            
+                        If Most recent is Expired then Accept new RxR                          
+           
+                       
+                        In Progress     RXR_IN_PROCESS          Tier2 or ADC Manager can override
+                                        RXR_PENDING_HCP
+                                        RXR_RESUBMITTED
+                                        RXR_DUPLICATE
+                                        RXR_INFO_NEEDED                                    
+                                   
+                        Complete        RXR_COMPLETE    
+                           
+                        Failed          RXR_APPT_NEEDED         Allow RxR ONLY if Switched the doctor    ,Tier2 or ADC Manager can override
+                                        RXR_DECLINED
+                                        RXR_TERMINATED
+
+                        **/
+                        Rx_Request__c latestRxRRequest = relatedRxRequestsSensor[0];
+                        if(rxPendingStatusSet.contains(latestRxRRequest.Status__c)){
+                           
+                            //ADC Manager or Tier2 will be able to override
+                            if(system.label.RxREligibleOverrideRole.contains(currentUserRole.name)){
+                                returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                            }else
+                            {
+                                returnStringMap.put(system.label.sensorEligiblity,system.label.existingRxPending);
+                            }
+
+                        }
+                        else if(system.label.RxCompleteStatus.contains(latestRxRRequest.Status__c)){
+                            if(userInfo.getUserRoleId() == Tier1RoleIdList[0].id){
+                                if(latestRxRRequest.RxRSignedDate__c != null &&
+                                    latestRxRRequest.SensorQty__c != null &&
+                                    latestRxRRequest.AuthEndDate__c != null ){
+                                   
+                                    integer dateDifferenceNewRx =  integer.valueOf(ADC_DTP_CustomSettingSingleton.getInstance().getRxEligibilityListSetting().get(System.Label.Rx_Retrieval).NewRxRequestDate__c);
+                                    system.debug('dateDifferenceNewRx-- ' +dateDifferenceNewRx);
+                                   
+                                    integer sensorBurnRateCheckDiff =  integer.valueOf(ADC_DTP_CustomSettingSingleton.getInstance().getRxEligibilityListSetting().get(System.Label.Rx_Retrieval).sensorBurnRateCheckDiff__c);
+                                    system.debug('sensorBurnRateCheckDiff-- ' +sensorBurnRateCheckDiff);
+                                   
+                                    decimal monthlySensorFr =  ADC_DTP_CustomSettingSingleton.getInstance().getRxEligibilityListSetting().get(System.Label.Rx_Retrieval).MonthlySensorFrequency__c;
+                                    system.debug('monthlySensorFr-- ' +monthlySensorFr);
+                                   
+                                    boolean sensorBurnRateCheck = false;
+                                   
+                                    Integer monthDiff = latestRxRRequest.RxRSignedDate__c.monthsBetween(system.today());
+                                    system.debug('monthDiff-- ' +monthDiff);
+                                   
+                                    //Evaluate the sensor burn rate based on the formula : (sensor qty/3) - monthsbetween(rx sign - curr date)<=2
+                                    if(((latestRxRRequest.SensorQty__c/monthlySensorFr) - monthDiff)<=sensorBurnRateCheckDiff){
+                                        sensorBurnRateCheck = true;
+                                    }
+                                    system.debug('sensorBurnRateCheck-- ' +sensorBurnRateCheck);
+                                   
+                                   
+                                   
+                                    if(((system.today().daysBetween(latestRxRRequest.AuthEndDate__c) ) < dateDifferenceNewRx) && sensorBurnRateCheck){
+                                        returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                                    }else{
+                                        returnStringMap.put(system.label.sensorEligiblity,system.label.RxRNotEligibleSesorBurnRate);
+                                    }
+                                }else{
+                                    returnStringMap.put(system.label.sensorEligiblity,system.label.RxRNotEligibleInvalidAuthDateandSensorQty);
+                                }
+                            }else{
+                                returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                            }
+                        }else if(latestRxRRequest.Status__c != null && latestRxRRequest.Status__c != '' && system.label.existingRxFailed.contains(latestRxRRequest.Status__c)){
+                            if(latestRxRRequest.CityHCP__c == hcpCity &&
+                                latestRxRRequest.StateHCP__c == hcpState &&
+                                latestRxRRequest.ZipHCP__c == hcpZip &&
+                                latestRxRRequest.NameHCP__c == hcpFirstName &&
+                                latestRxRRequest.HCPLastName__c == hcpLastName){
+                                    returnStringMap.put(system.label.sensorEligiblity,system.label.provideNewHCPDetails);
+                            }else{
+                                    returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                            }
+                           
+                            if(system.label.RxREligibleOverrideRole.contains(currentUserRole.name)){
+                                returnStringMap.put(system.label.sensorEligiblity,system.label.Eligible);
+                            }
+                        }else{
+                            returnStringMap.put(system.label.sensorEligiblity,system.label.existingRxPending);
+                        }
+                    }
+                }
+            }
+           
+            //Reader Eligibility Check
+            if(reader != null && reader != ''){
+                if(reader == system.label.RxNone){
+                    returnStringMap.put(system.label.readerEligiblity,system.label.Eligible);
+                }else{
+                    List<Rx_Request__c> relatedRxRequestsReader = new List<Rx_Request__c>();
+                    relatedRxRequestsReader = [SELECT id, Dateofrequest__c,createddate,CustomerName__c,Status__c,AuthEndDate__c,RxRSignedDate__c,
+                    PrescriptionSensor__c,CityHCP__c,StateHCP__c,ZipHCP__c,PhoneNumberHCP__c ,NPIHCP__c,SensorQty__c,ReaderQty__c,AuthActiveDate__c,
+                    HCPLastName__c,NameHCP__c, EmailHCP__c,PrescriptionReader__c FROM Rx_Request__c WHERE CustomerName__c = :acc.id AND PrescriptionReader__c =: system.label.RxRReader order by lastmodifiedDate DESC];
+                   
+                    if(relatedRxRequestsReader.size() == 0){
+                        returnStringMap.put(system.label.readerEligiblity,system.label.Eligible);
+                    }else{
+                        userRole currentUserRole = new userRole();
+                        currentUserRole = [SELECT Id,name FROM UserRole WHERE id=:userInfo.getUserRoleId() limit 1];
+                       
+                        //Get latest RxR Request
+                        Rx_Request__c latestRxRRequest = relatedRxRequestsReader[0];
+                       
+                        integer validYears =  integer.valueOf(ADC_DTP_CustomSettingSingleton.getInstance().getRxEligibilityListSetting().get(System.Label.Rx_Retrieval).ValidYearsforReaderReissue__c);
+                       
+                        integer readerReIssueQty =  integer.valueOf(ADC_DTP_CustomSettingSingleton.getInstance().getRxEligibilityListSetting().get(System.Label.Rx_Retrieval).ReaderReIssueQty__c);
+                       
+                        Date YearBackDate= Date.newInstance(system.today().year()-validYears, system.today().month(), system.today().Day());
+                        decimal readerQty = 0;
+                       
+                        for(Rx_Request__c rxRec: relatedRxRequestsReader){
+                            if(system.label.RxCompleteStatus.contains(rxRec.Status__c) && rxRec.RxRSignedDate__c>YearBackDate){
+                             if(rxRec.ReaderQty__c != null)
+                                 readerQty += rxRec.ReaderQty__c;
+                             }
+                        }
+                       
+                        /*
+                            For Readers, allow a maximum of N Reader Rx at Tier 1 in given period, and then Tier 2 or Manager can process exceptions
+                        */
+                        if(readerQty < readerReIssueQty){
+                            returnStringMap.put(system.label.readerEligiblity,system.label.Eligible);
+                        }else if(system.label.RxREligibleOverrideRole.contains(currentUserRole.name)){
+                            returnStringMap.put(system.label.readerEligiblity,system.label.Eligible);
+                        }else{
+                            returnStringMap.put(system.label.readerEligiblity,system.label.RxRReaderNotEligibleMsg);
+                        }
+                    }
+                }
+            }
+           
+            return returnStringMap;
+        }catch (exception ex) {
+            returnStringMap.put(system.label.readerEligiblity,system.label.Error);
+            returnStringMap.put(system.label.sensorEligiblity,system.label.Error);
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            return returnStringMap;
+        }
+    }
+   
+    /**
+        @Description: This method evaluates each of the records supplied meets a given criteria. If a records meets
+                        it returns true for the record, and if the record does not meet the criteria it provides a reason
+                        as which field(s) is not missing or fails to meet the criteria.
+       
+        @param: List<sObject>      list of records to be evaluated
+        @param: List<DTO_Criteria> list of criteria including field name, operator, value(s) for comparision.  
+               
+                           
+        @return: Map<Id, String>    Map containing the restult for each record evaluated                  
+    */
+  /*  public static Map<Id, String> evaluateCriteriaForRecords(List<sObject> records, List<ProgramEligibilitySetting__c> criteria) {
+        Map<Id, String> results = new Map<Id, String>();
+        String recResult;
+       
+        for(sObject rec : records)
+        {
+            recResult = evaluateCriteriaForRecord(rec, criteria);
+            results.put(rec.Id, recResult);
+        }
+       
+        return results;
+    }*/
+   
+    /**
+        @Description: This method evaluates individual record supplied meets a given criteria. If a records meets
+                        it returns true for the record, and if the record does not meet the criteria it provides a reason
+                        as which field(s) is not missing or fails to meet the criteria.
+       
+        @param: List<sObject>      list of records to be evaluated
+        @param: List<DTO_Criteria> list of criteria including field name, operator, value(s) for comparision.  
+               
+                           
+        @return: String     Restult for each record evaluated, if NOT eligible it will contain the reason for ineligibility.                  
+    */
+    public static String evaluateCriteriaForRecord(sObject record, List<ProgramEligibilitySetting__c> criteria) {
+        Map<Id, String> results = new Map<Id, String>();
+        String recResult = System.Label.True;
+        System.debug(' === Inside evaluateCriteriaForRecord ===');
+        String isExpressionTrue;
+        for(ProgramEligibilitySetting__c eval : criteria){
+            if(record.get(eval.FieldName__c) != null){
+                System.debug('eval.FieldName__c== '+eval.FieldName__c+'==='+record.get(eval.FieldName__c));
+                system.debug('eval.Operator__c=== '+ eval.Operator__c);
+                isExpressionTrue = evaluateExpression(eval.FieldName__c,String.valueOf(record.get(eval.FieldName__c)), eval.Operator__c, eval.Value__c, eval.DataType__c, eval.FailureMessage__c);
+            }else{
+                 System.debug('else part==== '+eval.FieldName__c+'==='+record.get(eval.FieldName__c));
+                isExpressionTrue = evaluateExpression(eval.FieldName__c,'', eval.Operator__c, eval.Value__c, eval.DataType__c, eval.FailureMessage__c);
+            }
+            system.debug('isExpressionTrue == '+isExpressionTrue);
+           
+            if(!String.isEmpty(isExpressionTrue)){
+               
+                recResult = recResult.equalsIgnoreCase('true') ? isExpressionTrue : (recResult += '; ' + isExpressionTrue);
+               
+            }
+        }
+        system.debug('recResult=== '+recResult);
+        if(recResult != System.label.True)
+        {        
+            Set<String> recResultSet = new Set<String>();
+            recResultSet.addAll(recResult.split(';'));
+            recResult='';
+            for(String recRes : recResultSet)
+            {
+                recResult = String.isBlank(recResult)? recRes : recResult + ';' + recRes;
+            }
+            system.debug('recResult in if=== '+recResult);
+        }
+        return recResult;
+    }
+   
+    /**
+        @Description: This method evaluates each condition with field value and configuration value from custom settings,
+                        applying the logical operator by using Lexographical comparision of Strings
+       
+        @param: String fieldVal     Value of the field in the record
+        @param: String operator     Logical operator to be applied, from the custom settings
+        @param: String configVal    Configured value from the custom settings
+        @param: String dataType     Field Data type
+               
+                           
+        @return: String     Returns null if the expression evaluates to True and if expression evaluates to False,
+                            return the reason for false evaluation.                      
+    */
+    public static String evaluateExpression(String fieldName, String fieldVal, String operator, String configVal, String dataType, String failureMsg){
+        String recResult = null;
+       
+        ADC_Lib_DebugManager.push('Method :: evaluateExpression');
+        Boolean expressionResult = false;
+        try{
+            //
+            // If Config Value is 'Any' or 'NA' or 'N/A', then ignore the condition and consider the expression is TRUE
+            //
+            if(configVal.equalsIgnoreCase('Any') || configVal.equalsIgnoreCase('NA') || configVal.equalsIgnoreCase('N/A')){
+                return recResult;
+            }
+           
+            //
+            // If Operator is NULL or Blank, consider the condition as Invalid, hence expression evaluates to FALSE
+            //
+            if(String.isEmpty(operator)){
+                return 'Invalid eligibility configuration. Please contact system adminstrator';
+            }
+            if(string.valueof(configVal) == 'null'){
+                if(string.valueof(fieldVal) == 'null' || string.valueof(fieldVal) == ''){
+                    configVal='';
+                    fieldVal='';
+                }
+            }
+           // system.debug('configVal2 =>'+string.valueof(configVal)+':= fieldVal2 =>'+string.valueof(fieldVal)+':=>'+string.valueof(configVal).equalsIgnoreCase(string.valueof(fieldVal)));
+            //
+            // Lexographical comparision of Field Value and Config value
+            //
+            //
+            if((operator.equalsIgnoreCase('=') || operator.equalsIgnoreCase('Equals')) && String.isEmpty(configVal) && String.isEmpty(fieldVal)){ expressionResult = true;
+            }else if((operator.equalsIgnoreCase('!=') || operator.equalsIgnoreCase('Not Equals')) && String.isEmpty(configVal) && !String.isEmpty(fieldVal)){ expressionResult = true;
+            }else if((operator.equalsIgnoreCase('=') || operator.equalsIgnoreCase('Equals')) && configVal.equalsIgnoreCase(fieldVal)){
+                expressionResult = true;
+            }else if((operator.equalsIgnoreCase('!=') || operator.equalsIgnoreCase('Not Equals')) && !configVal.equalsIgnoreCase(fieldVal)){
+                expressionResult = true;  
+            }else if(fieldVal != null && operator.equalsIgnoreCase('Contains') && string.valueof(configVal).containsIgnoreCase(string.valueof(fieldVal))){
+                expressionResult = true;
+            }else if((operator.equalsIgnoreCase('Values In') || operator.equalsIgnoreCase('ValuesIn') || operator.equalsIgnoreCase('In')) && configVal.containsIgnoreCase(fieldVal)){expressionResult = true;
+            /*}else if(operator.equalsIgnoreCase('Doesn\'t contain') && !configVal.containsIgnoreCase(fieldVal)){expressionResult = true;*/
+              }else if(operator.equalsIgnoreCase('Doesn\'t contain') && (String.isBlank(fieldVal) || !configVal.containsIgnoreCase(fieldVal))){expressionResult = true;                                                                                                                                                                      
+            }else if(operator.equalsIgnoreCase('Startswith') && configVal.startsWithIgnoreCase(fieldVal)){expressionResult = true;
+            }else if(operator.equalsIgnoreCase('Doesn\'t start with') && !configVal.startsWithIgnoreCase(fieldVal)){expressionResult = true;
+            }else if(operator.equalsIgnoreCase('Endswith') && configVal.endsWithIgnoreCase(fieldVal)){expressionResult = true;
+            }else if(operator.equalsIgnoreCase('Doesn\'t end with') && !configVal.endsWithIgnoreCase(fieldVal)){expressionResult = true;
+            }else if((operator.equalsIgnoreCase('>') || operator.equalsIgnoreCase('Greater Than') || operator.equalsIgnoreCase('GreaterThan'))
+                    && fieldVal != null && fieldVal != '' && Integer.valueOf(fieldVal) > Integer.valueOf(configVal)){
+                expressionResult = true;
+            }else if((operator.equalsIgnoreCase('>=') || operator.equalsIgnoreCase('Greater Than EqualTo') || operator.equalsIgnoreCase('GreaterThanEqualTo'))&& fieldVal != null && fieldVal != '' && Integer.valueOf(fieldVal) >= Integer.valueOf(configVal)){expressionResult = true;
+            }else if((operator.equalsIgnoreCase('<') || operator.equalsIgnoreCase('Less Than') || operator.equalsIgnoreCase('LessThan'))
+                    && fieldVal != null && fieldVal != '' && Integer.valueOf(fieldVal) < Integer.valueOf(configVal)){
+                expressionResult = true;
+            }else if((operator.equalsIgnoreCase('<=') || operator.equalsIgnoreCase('Less Than EqualTo') || operator.equalsIgnoreCase('LessThanEqualTo'))&& fieldVal != null && fieldVal != '' && Integer.valueOf(fieldVal) <= Integer.valueOf(configVal)){expressionResult = true;
+            } // OR
+            else if(operator.equalsIgnoreCase('OR') && configVal != null && configVal != ''){
+                system.debug('OR conditions====');
+                configVal = configVal.deleteWhitespace();
+                List<String> validValues = configVal.split('OR');  // >=18 OR ==null
+                for(string s:validValues){
+                    string operators = s.substring(0,2);
+                    string trailing = s.substring(2);
+                    system.debug('operators==== '+operators);
+                    system.debug('trailing==== '+trailing);
+                    system.debug('fieldVal=== '+fieldVal);
+                    if((operators.equalsIgnoreCase('>=') && fieldVal >= trailing) || (operators.equalsIgnoreCase('==') && (fieldVal == trailing || fieldVal == ''))){
+                        expressionResult = true;
+                        system.debug('set as true');
+                    }else if((operators.equalsIgnoreCase('<=') && fieldVal <= trailing) || (operators.equalsIgnoreCase('==') && (fieldVal == trailing || fieldVal == ''))){expressionResult = true;
+                       
+                    }
+                }
+            }
+               
+            if(!expressionResult){ recResult = failureMsg;
+            }
+            return recResult;
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex,
+                                               ADC_Lib_LogCategories.APPLICATION_EC3,  
+                                               ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+            System.debug('EXCEPTION: ' + ex.getMessage() + 'at line ' + ex.getLineNumber());
+            return 'Exception';
+        }
+    }
+    /*public static void testingMethod(){
+        integer i = 0 ;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;i++;
+        i++;
+        i++;
+       
+    }*/
+    /**
+        @Description: This method to fabricate the reason for a given expression was evaluated to FALSE.
+       
+        @param: String fieldVal     Value of the field in the record
+        @param: String operator     Logical operator to be applied, from the custom settings
+        @param: String configVal        Configured value, from the custom settings
+                           
+        @return: String     reason for the expression is evaluated to FALSE.                  
+    */
+  /*  public static String getExpressionFailReason(String fieldName, String operator, String configVal) {
+        String result = null;
+       
+        result = fieldName + ' is NOT ' + operator + ' ' + configVal;
+       
+        return result;
+    } */
+}

@@ -1,0 +1,1173 @@
+/**
+********************************************************************************
+Apex Class Name -  ADC_DTP_EcardService
+Version - 1.0
+Created Date - Apr 5, 2017
+Function -
+
+Division - ADS_DTP
+
+Modification Log :
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team        Apr 5, 2017        Original Version
+*********************************************************************************
+*/
+public with sharing class ADC_DTP_EcardService {
+    static{
+        ADC_Lib_DebugManager.push('Class :: ADC_DTP_EcardService' );
+    }
+   
+    private String token;
+    public ADC_DTP_DTO_eCardBase.model modelObj = new ADC_DTP_DTO_eCardBase.model();
+    public string eCardType;
+   
+    /*
+*@description: To get eCard information: memberId, GroupNumber, BIN
+*@param: String
+*@param: String
+*@return: Map<String,Object>
+*/
+    public Map<String,String> geteCardInfo(String cardType, String accid)
+    {
+        system.debug('in geteCardInfo cardType==== '+cardType+'------- accid=== '+accid);
+        String programId = '';
+        eCardType = cardType;
+        Map<String,eCardProgramSetting__c> programsetting = ADC_DTP_CustomSettingSingleton.getInstance().geteCardProgram();
+        for(eCardProgramSetting__c program :  programsetting.values())
+        {
+            if(program.CardType__c == cardType)
+            {
+                programId = program.ProgramId__c;
+               
+                break;
+            }
+        }
+       
+        Map<String,String> eCardInfoFromTCMap = new Map<String, String>();
+        try
+        {
+            List<Account> accList = new List<Account>();
+            accList = [SELECT id, FirstName, LastName, Gender__pc, PersonBirthdate, PersonEmail,
+                       PersonMobilePhone, PersonHomePhone, BillingStreet, BillingCity,
+                       BillingState, BillingPostalCode, BillingCountry, Patient_ID__c FROM Account WHERE Id = :accid];
+            Account acc = accList[0];
+           
+           
+           
+            if(Test.isRunningTest())
+                token = 'test111';
+           
+            if(String.isBlank(getToken()))
+            {
+                //modelObj = lookupOnEmergencytable(ProgramId);
+                //eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+                eCardInfoFromTCMap.put(System.Label.MemberId, '1');
+                eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+                eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+                return eCardInfoFromTCMap;
+            }
+            else
+            {
+                Http h = new Http();
+                HttpRequest req = new HttpRequest();
+                ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();  
+                if(eCardType == 'eFSO'){
+                     req.setEndpoint(settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.Day_1_URL).URL__c + ProgramId);
+                }else{
+                    req.setEndpoint(settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.BASIC_ENROLLMENT_URL).URL__c + ProgramId);
+                }
+               
+                req.setMethod(ADC_DTP_WS_CommonLabel.POST);                
+                req.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION,'Bearer '+getToken());
+                System.debug('token::'+getToken());
+                req.setHeader(System.label.content_type, ADC_DTP_WS_CommonLabel.CONTENT_TYPE_APPLICATION_JSON);
+                System.debug('content_type::'+ ADC_DTP_WS_CommonLabel.CONTENT_TYPE_APPLICATION_JSON);
+                Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+                req.setHeader(System.Label.x_tc_userid, eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+                System.debug('x_tc_userid::'+ eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+                ADC_DTP_DTO_eCardBase.CardBasicEnrollment CardBasicEnrlmnt = new ADC_DTP_DTO_eCardBase.CardBasicEnrollment();
+                CardBasicEnrlmnt.demographics = new ADC_DTP_DTO_eCardBase.EnrollmentDemographicsModel();
+                //CardBasicEnrlmnt.survey = new List<ADC_DTP_DTO_eCardBase.Survey>();
+                CardBasicEnrlmnt.demographics.personId = 0;
+                CardBasicEnrlmnt.demographics.communicationTypes = 2;
+                CardBasicEnrlmnt.demographics.firstName = acc.FirstName;
+                CardBasicEnrlmnt.demographics.lastName = acc.LastName;
+               
+                if(acc.Gender__pc == System.Label.Male){
+                    CardBasicEnrlmnt.demographics.gender = 'M';
+                }
+                else if(acc.Gender__pc == System.Label.Female){
+                    CardBasicEnrlmnt.demographics.gender = 'F';
+                }
+               
+                //Date.format returns date with single digit (month and day) eg: Feb will be represented by '2' not '02'
+                //In Trial Card, we need it to be represented as '02'
+                if(acc.PersonBirthdate != null){
+                    String dob = acc.PersonBirthdate.format();
+                    List<String> dobStringLIst = dob.split('/');
+                    dob='';
+                    for(String str : dobStringList)
+                    {
+                        if(str.length() == 1)
+                        {
+                            str = '0' + str;
+                        }
+                        dob = (dob.equals('')) ? str : (dob + '/' + str);
+                            }
+                    CardBasicEnrlmnt.demographics.dateOfBirth = dob;
+                }else{
+                    CardBasicEnrlmnt.demographics.dateOfBirth = null;
+                }
+                CardBasicEnrlmnt.demographics.email = acc.PersonEmail;
+                CardBasicEnrlmnt.demographics.mobilePhone = acc.PersonMobilePhone;
+                CardBasicEnrlmnt.demographics.homePhone = acc.PersonHomePhone;
+                CardBasicEnrlmnt.demographics.address1 = acc.BillingStreet;
+                CardBasicEnrlmnt.demographics.address2 = '';
+                CardBasicEnrlmnt.demographics.city = acc.BillingCity;
+                CardBasicEnrlmnt.demographics.state = acc.BillingState;
+                CardBasicEnrlmnt.demographics.postalCode = acc.BillingPostalCode;
+                CardBasicEnrlmnt.demographics.memberNumber = '';
+                CardBasicEnrlmnt.demographics.country = (acc.BillingCountry.equalsIgnoreCase(System.Label.USA) || acc.BillingCountry.equalsIgnoreCase(System.Label.UnitedStates)) ?
+                    System.Label.US : acc.BillingCountry;
+               
+                String body = JSON.serialize(CardBasicEnrlmnt);
+                System.debug('Body for eCard request::' + body);
+                req.setBody(body);
+                HttpResponse res = new HttpResponse();
+                res = h.send(req);
+               
+                String respStr = res.getBody();
+                System.debug('respStr:::::'+respStr);
+                Boolean noResponse = false;
+                ADC_DTP_DTO_eCardBase.cRecordResponse2 cResponse = null;
+                ADC_DTP_DTO_eCardBase.cRecordResponse3 cResponse3 = null;
+                System.debug('res.getStatusCode()::' + res.getStatusCode());
+                // if status is 200, run the below statement else call lookupOnEmergencytable()
+                if(string.valueOf(res.getStatusCode()) == string.valueOf(System.Label.StatusCodeOk))
+                {
+                    if(cardType == 'eFSO'){
+                        cResponse3 = (ADC_DTP_DTO_eCardBase.cRecordResponse3)JSON.deserialize(respStr,ADC_DTP_DTO_eCardBase.cRecordResponse3.class);
+                        system.debug('cresponse3::' + cResponse3.success);
+                        if(cResponse3== null || cResponse3.success == false)
+                        {
+                            noResponse = true;
+                        }
+                    }
+                    else{
+                        cResponse = (ADC_DTP_DTO_eCardBase.cRecordResponse2)JSON.deserialize(respStr,ADC_DTP_DTO_eCardBase.cRecordResponse2.class);
+                        system.debug('cresponse::' + cResponse);
+                        if(cResponse== null || cResponse.success == false)
+                        {
+                            noResponse = true;
+                        }
+                    }
+                   
+                }
+                else{
+                    noResponse = true;
+                }
+                Map<String,eCardFailureCodes__c> failcodeMap =  ADC_DTP_CustomSettingSingleton.getInstance().geteCardFailureCodes();
+                //New Failure Codes are not available
+                if(cardType == 'eFSO'){
+                    if(cResponse3!=null && !(cResponse3.messages).isEmpty())
+                    {
+                        for(String msg : cResponse3.messages){
+                            System.debug('msg::' + msg);
+                            if(failcodeMap.containsKey(msg))  
+                            {
+                                noResponse = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                else{
+                    if(cResponse!=null && !(cResponse.messages).isEmpty())
+                    {
+                        for(String msg : cResponse.messages){
+                            System.debug('msg::' + msg);
+                            if(failcodeMap.containsKey(msg))  
+                            {
+                                noResponse = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+               
+               
+                if(noResponse)  
+                {
+                    //eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+                    eCardInfoFromTCMap.put(System.Label.MemberId, '2');
+                    eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+                    eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+                }
+                else
+                {
+                    if(cardType == 'eFSO'){
+                      //  eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+                      //  eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+                      //  eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+                       
+                        eCardInfoFromTCMap.put(System.Label.MemberId, cResponse3.data.results[0].MemberNumber);
+                        eCardInfoFromTCMap.put(System.Label.GroupNumber,cResponse3.data.results[0].SponsorNumber);
+                        eCardInfoFromTCMap.put(System.Label.BIN, cResponse3.data.results[0].Bin);
+                    }
+                    else{
+                       // eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+                       // eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+                       // eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+                        eCardInfoFromTCMap.put(System.Label.MemberId, cResponse.data.MemberNumber);
+                        eCardInfoFromTCMap.put(System.Label.GroupNumber,cResponse.data.SponsorNumber);
+                        eCardInfoFromTCMap.put(System.Label.BIN, cResponse.data.Bin);
+                    }                  
+                }
+                //System.debug('modelObj === ' + modelObj);
+            }
+            system.debug('eCardInfoFromTCMap===== '+eCardInfoFromTCMap);
+            return eCardInfoFromTCMap;
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+            eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+            eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+            return eCardInfoFromTCMap;
+        }
+    }
+   
+     /*
+*@description: To get eCard information: memberId, GroupNumber, BIN
+*@param: String
+*@param: String
+*@return: Map<String,Object>
+*/
+    public Map<String,String> geteCardInfoForDependent(String cardType, String accid,String childId)
+    {
+        system.debug('in geteCardInfo cardType==== '+cardType+'------- accid=== '+accid);
+        String programId = '';
+        eCardType = cardType;
+        Map<String,eCardProgramSetting__c> programsetting = ADC_DTP_CustomSettingSingleton.getInstance().geteCardProgram();
+        for(eCardProgramSetting__c program :  programsetting.values())
+        {
+            if(program.CardType__c == cardType)
+            {
+                programId = program.ProgramId__c;
+               
+                break;
+            }
+        }
+       
+        Map<String,String> eCardInfoFromTCMap = new Map<String, String>();
+        try
+        {
+            List<Account> accList = new List<Account>();
+            accList = [SELECT id, FirstName, LastName, Gender__pc, PersonBirthdate, PersonEmail,
+                       PersonMobilePhone, PersonHomePhone, BillingStreet, BillingCity,
+                       BillingState, BillingPostalCode, BillingCountry, Patient_ID__c FROM Account WHERE Id = :accid];
+            Account acc = accList[0];
+            ChildDetail__c child = [select id,FirstName__c,LastName__c from ChildDetail__c where id =: childId];
+           
+           
+            if(Test.isRunningTest())
+                token = 'test111';
+           
+            if(String.isBlank(getToken()))
+            {
+                //modelObj = lookupOnEmergencytable(ProgramId);
+                eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+                eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+                eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+                return eCardInfoFromTCMap;
+            }
+            else
+            {
+                Http h = new Http();
+                HttpRequest req = new HttpRequest();
+                ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();  
+
+                req.setEndpoint(settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.BASIC_ENROLLMENT_URL).URL__c + ProgramId);
+               
+                req.setMethod(ADC_DTP_WS_CommonLabel.POST);                
+                req.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION,'Bearer '+getToken());
+                System.debug('token::'+getToken());
+                req.setHeader(System.label.content_type, ADC_DTP_WS_CommonLabel.CONTENT_TYPE_APPLICATION_JSON);
+                System.debug('content_type::'+ ADC_DTP_WS_CommonLabel.CONTENT_TYPE_APPLICATION_JSON);
+                Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+                req.setHeader(System.Label.x_tc_userid, eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+                System.debug('x_tc_userid::'+ eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+                ADC_DTP_DTO_eCardBase.CardBasicEnrollment CardBasicEnrlmnt = new ADC_DTP_DTO_eCardBase.CardBasicEnrollment();
+                CardBasicEnrlmnt.demographics = new ADC_DTP_DTO_eCardBase.EnrollmentDemographicsModel();
+                //CardBasicEnrlmnt.survey = new List<ADC_DTP_DTO_eCardBase.Survey>();
+                CardBasicEnrlmnt.demographics.personId = 0;
+                CardBasicEnrlmnt.demographics.communicationTypes = 2;
+                CardBasicEnrlmnt.demographics.firstName = child.FirstName__c;
+                CardBasicEnrlmnt.demographics.lastName = child.LastName__c;
+               
+                if(acc.Gender__pc == System.Label.Male){
+                    CardBasicEnrlmnt.demographics.gender = 'M';
+                }
+                else if(acc.Gender__pc == System.Label.Female){
+                    CardBasicEnrlmnt.demographics.gender = 'F';
+                }
+               
+                //Date.format returns date with single digit (month and day) eg: Feb will be represented by '2' not '02'
+                //In Trial Card, we need it to be represented as '02'
+                if(acc.PersonBirthdate != null){
+                    String dob = acc.PersonBirthdate.format();
+                    List<String> dobStringLIst = dob.split('/');
+                    dob='';
+                    for(String str : dobStringList)
+                    {
+                        if(str.length() == 1)
+                        {
+                            str = '0' + str;
+                        }
+                        dob = (dob.equals('')) ? str : (dob + '/' + str);
+                            }
+                    CardBasicEnrlmnt.demographics.dateOfBirth = dob;
+                }else{
+                    CardBasicEnrlmnt.demographics.dateOfBirth = null;
+                }
+                CardBasicEnrlmnt.demographics.email = acc.PersonEmail;
+                CardBasicEnrlmnt.demographics.mobilePhone = acc.PersonMobilePhone;
+                CardBasicEnrlmnt.demographics.homePhone = acc.PersonHomePhone;
+                CardBasicEnrlmnt.demographics.address1 = acc.BillingStreet;
+                CardBasicEnrlmnt.demographics.address2 = '';
+                CardBasicEnrlmnt.demographics.city = acc.BillingCity;
+                CardBasicEnrlmnt.demographics.state = acc.BillingState;
+                CardBasicEnrlmnt.demographics.postalCode = acc.BillingPostalCode;
+                CardBasicEnrlmnt.demographics.memberNumber = '';
+                CardBasicEnrlmnt.demographics.country = (acc.BillingCountry.equalsIgnoreCase(System.Label.USA) || acc.BillingCountry.equalsIgnoreCase(System.Label.UnitedStates)) ?
+                    System.Label.US : acc.BillingCountry;
+               
+                String body = JSON.serialize(CardBasicEnrlmnt);
+                System.debug('Body for eCard request::' + body);
+                req.setBody(body);
+                HttpResponse res = new HttpResponse();
+                res = h.send(req);
+               
+                String respStr = res.getBody();
+                System.debug('respStr:::::'+respStr);
+                Boolean noResponse = false;
+                ADC_DTP_DTO_eCardBase.cRecordResponse2 cResponse = null;
+                System.debug('res.getStatusCode()::' + res.getStatusCode());
+                // if status is 200, run the below statement else call lookupOnEmergencytable()
+                if(string.valueOf(res.getStatusCode()) == string.valueOf(System.Label.StatusCodeOk))
+                {
+                    cResponse = (ADC_DTP_DTO_eCardBase.cRecordResponse2)JSON.deserialize(respStr,ADC_DTP_DTO_eCardBase.cRecordResponse2.class);
+                    system.debug('cresponse::' + cResponse);
+                    if(cResponse== null || cResponse.success == false)
+                    {
+                        noResponse = true;
+                    }
+                }
+                else{
+                    noResponse = true;
+                }
+                Map<String,eCardFailureCodes__c> failcodeMap =  ADC_DTP_CustomSettingSingleton.getInstance().geteCardFailureCodes();
+                //New Failure Codes are not available
+                    if(cResponse!=null && !(cResponse.messages).isEmpty())
+                    {
+                        for(String msg : cResponse.messages){
+                            System.debug('msg::' + msg);
+                            if(failcodeMap.containsKey(msg))  
+                            {
+                                noResponse = true;
+                                break;
+                            }
+                        }
+                    }
+                if(noResponse)  
+                {
+                    eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+                    eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+                    eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+                }
+                else
+                {
+                    eCardInfoFromTCMap.put(System.Label.MemberId, cResponse.data.MemberNumber);
+                    eCardInfoFromTCMap.put(System.Label.GroupNumber,cResponse.data.SponsorNumber);
+                    eCardInfoFromTCMap.put(System.Label.BIN, cResponse.data.Bin);                }
+                //System.debug('modelObj === ' + modelObj);
+            }
+            system.debug('eCardInfoFromTCMap===== '+eCardInfoFromTCMap);
+            return eCardInfoFromTCMap;
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+            eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+            eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+            return eCardInfoFromTCMap;
+        }
+    }
+    /*
+*@description: To get security token
+*@param:
+*@return: string
+*/
+    public String getToken()
+    {
+        if( String.isempty(token))
+        {
+            setToken();
+        }
+        System.debug('TOKEN===== ' + token);
+        return token;
+
+    }
+   
+    /*
+*@description: To set security token to TrialCard
+*@param:
+*@return: void
+*/
+    public void setToken()
+    {
+        try{
+              String cactoken = (String) Cache.Org.get('EcardToken');
+            if ( cactoken == null) {
+            ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+            String url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.Token_Service_URL).URL__c;
+           
+            Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+           
+           
+            blob slatEncrypetedToken = getSalt(eCardKeyValueMap);
+           
+            system.debug('slatEncrypetedToken::'+slatEncrypetedToken);
+           
+            Http h1 = new Http();
+            HttpRequest req1 = new HttpRequest();
+            req1.setMethod(ADC_DTP_WS_CommonLabel.POST);
+           
+            req1.setHeader(System.label.content_type, eCardKeyValueMap.get(System.label.content_type).Value__c);
+            req1.setHeader(System.Label.accept, eCardKeyValueMap.get(System.label.accept).Value__c);
+            req1.setHeader(System.Label.cachecontrol, eCardKeyValueMap.get(System.label.cachecontrol).Value__c);
+            //string audience_id = '';
+            String body = '';
+            if(eCardType == 'eFSO'){
+                 body = System.Label.audience_id + '=' + eCardKeyValueMap.get('eFSO_audience_id').Value__c;
+            }else{
+                 body = System.Label.audience_id + '=' + eCardKeyValueMap.get(System.label.audience_id).Value__c;
+            }
+           
+            body = body + '&' + System.Label.grant_type + '=' + eCardKeyValueMap.get(System.label.grant_type).Value__c;
+            body = body + '&' + System.Label.ClientId + '=' + eCardKeyValueMap.get(System.label.NewClientId).Value__c;//clientId;
+            body = body + '&' + System.Label.username + '=' + eCardKeyValueMap.get(System.label.username).Value__c;
+            body = body + '&' + System.Label.password + '=' + EncodingUtil.urlEncode(EncodingUtil.base64Encode(slatEncrypetedToken) , ADC_DTP_WS_CommonLabel.UTF_8);
+           
+            req1.setBody(body);
+            req1.setEndpoint(url);
+            req1.setTimeout(20000);
+            system.debug('req1==== '+req1);
+           // HttpResponse res1 = h1.send(req1);
+           
+            HttpResponse res1;
+            if(!Test.isRunningTest())
+            {
+                res1 = h1.send(req1);
+            }
+            else
+            {
+                res1 = new HttpResponse();
+                res1.setBody('{"token":"asd123d/"}');
+                res1.setStatusCode(200);
+            }
+           
+            String response1 =  res1.getBody();
+            System.debug('response1::' + response1);
+            Map<String, Object> mapOfReponse = (Map<String, Object>) JSON.deserializeUntyped(response1);
+            token = String.ValueOf(mapOfReponse.get( ADC_DTP_WS_CommonLabel.ACCESS_TOKEN ));
+            Cache.Org.put('EcardToken',token, 1740);
+            System.debug('token::'+token);
+            }
+            else{
+
+                token = cactoken;
+            }
+           
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+     /*
+*@description: To get security token
+*@param:
+*@return: string
+*/
+    public String getToken(String cardType)
+    {
+        if( String.isempty(token))
+        {
+            /*This condition and method call has been used in ReissueEcardLWC Class to activate the eFSO Ecard on Trial card side also*/
+            if(cardType != null || cardType != ''){
+                setToken(cardType);
+                    }else{
+                        setToken();
+                    }
+           
+        }
+        System.debug('TOKEN===== ' + token);
+        return token;
+       
+    }
+   
+    /*
+*@description: To set security token to TrialCard
+*@param:
+*@return: void
+*Description : This method used to get the correct audience Id for eFSO card activation.
+*/
+    public void setToken(String cardType)
+    {
+        try{
+           
+            String cactoken = (String) Cache.Org.get('EcardToken');
+            if ( cactoken == null) {
+            ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+            String url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.Token_Service_URL).URL__c;
+           
+            Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+           
+           
+            blob slatEncrypetedToken = getSalt(eCardKeyValueMap);
+           
+            system.debug('slatEncrypetedToken::'+slatEncrypetedToken);
+           
+            Http h1 = new Http();
+            HttpRequest req1 = new HttpRequest();
+            req1.setMethod(ADC_DTP_WS_CommonLabel.POST);
+           
+            req1.setHeader(System.label.content_type, eCardKeyValueMap.get(System.label.content_type).Value__c);
+            req1.setHeader(System.Label.accept, eCardKeyValueMap.get(System.label.accept).Value__c);
+            req1.setHeader(System.Label.cachecontrol, eCardKeyValueMap.get(System.label.cachecontrol).Value__c);
+            //string audience_id = '';
+            String body = '';
+            if(cardType == 'eFSO'){
+                 body = System.Label.audience_id + '=' + eCardKeyValueMap.get('eFSO_audience_id').Value__c;
+            }else{
+                 body = System.Label.audience_id + '=' + eCardKeyValueMap.get(System.label.audience_id).Value__c;
+            }
+           
+            body = body + '&' + System.Label.grant_type + '=' + eCardKeyValueMap.get(System.label.grant_type).Value__c;
+            body = body + '&' + System.Label.ClientId + '=' + eCardKeyValueMap.get(System.label.NewClientId).Value__c;//clientId;
+            body = body + '&' + System.Label.username + '=' + eCardKeyValueMap.get(System.label.username).Value__c;
+            body = body + '&' + System.Label.password + '=' + EncodingUtil.urlEncode(EncodingUtil.base64Encode(slatEncrypetedToken) , ADC_DTP_WS_CommonLabel.UTF_8);
+           
+            req1.setBody(body);
+            req1.setEndpoint(url);
+            req1.setTimeout(20000);
+            system.debug('req1==== '+req1);
+           // HttpResponse res1 = h1.send(req1);
+           
+            HttpResponse res1;
+            if(!Test.isRunningTest())
+            {
+                res1 = h1.send(req1);
+            }
+            else
+            {
+                res1 = new HttpResponse();
+                res1.setBody('{"token":"asd123d/"}');
+                res1.setStatusCode(200);
+            }
+           
+            String response1 =  res1.getBody();
+            System.debug('response1::' + response1);
+            Map<String, Object> mapOfReponse = (Map<String, Object>) JSON.deserializeUntyped(response1);
+            token = String.ValueOf(mapOfReponse.get( ADC_DTP_WS_CommonLabel.ACCESS_TOKEN ));
+            Cache.Org.put('EcardToken',token, 1740);
+            System.debug('token::'+token);
+            }else{
+
+                token = cactoken;
+            }
+           
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+   
+    public blob getSalt(Map<String,eCardKeyValue__c> eCardKeyValueMap)
+    {
+       
+        ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+        String url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.SALT_URL).URL__c;
+       
+        system.debug('url::'+url);
+       
+        Http h = new Http();
+        HttpRequest req = new HttpRequest();
+        req.setMethod(ADC_DTP_WS_CommonLabel.POST);
+       
+        req.setHeader(System.label.content_type, eCardKeyValueMap.get(System.label.content_type).Value__c);
+        req.setHeader(System.Label.accept, eCardKeyValueMap.get(System.label.accept).Value__c);
+        req.setHeader(System.Label.cachecontrol, eCardKeyValueMap.get(System.label.cachecontrol).Value__c);
+        req.setEndpoint(url);
+        req.setBody('{}');
+       
+        //req.setEndpoint(url);
+        req.setTimeout(20000);
+        system.debug('req==== '+req);
+       // HttpResponse res = h.send(req);
+       
+        HttpResponse res;
+        if(!Test.isRunningTest())
+        {
+            res = h.send(req);
+        }
+        else
+        {
+            res = new HttpResponse();
+            res.setBody('{"salt":"asd123d/"}');
+            res.setStatusCode(200);
+        }
+       
+        system.debug('res==== '+res);
+        String response =  res.getBody();
+        system.debug('response==== '+response);
+        system.debug('json.deserializeUntyped(res.getBody())==== '+json.deserializeUntyped(res.getBody()));
+        Map<String, Object> item =
+            (Map<String, Object>)json.deserializeUntyped(res.getBody());
+        system.debug('item::'+item.get('salt'));
+        string tokenServicePassword = 'A.'+item.get('salt')+'.'+system.label.SaltPassword;// password;
+       
+        system.debug('tokenServicePassword::'+tokenServicePassword);
+       
+        Blob cipherText = crypto.encrypt('AES256', EncodingUtil.base64Decode(system.label.SaltAesKey), EncodingUtil.base64Decode(system.label.SaltIV), blob.valueof(tokenServicePassword));
+        system.debug('cipherText::'+EncodingUtil.urlEncode(EncodingUtil.base64Encode(cipherText) , ADC_DTP_WS_CommonLabel.UTF_8));
+        return cipherText;
+       
+    }
+   
+    public Map<String, String> lookupOnEmergencytable(String cardType)
+    {
+        Map<String, String> eCardInfoFromTCMap = new Map<String, String>();
+        try{
+            String programId = '';
+            Map<String,eCardProgramSetting__c> programsetting = ADC_DTP_CustomSettingSingleton.getInstance().geteCardProgram();
+            for(eCardProgramSetting__c program :  programsetting.values())
+            {
+                if(program.CardType__c == cardType)
+                {
+                    programId = program.ProgramId__c;
+                    break;
+                }
+            }
+            ADC_DTP_DTO_eCardBase.model modelO = new ADC_DTP_DTO_eCardBase.model();
+            List<eCardEmergencyBackup__c> eCardList = new List<eCardEmergencyBackup__c>();
+            eCardList = [Select MemberID__c, BinID__c, GroupNumber__c from eCardEmergencyBackup__c
+                         Where ProgramID__c =: programID AND IsUsed__c = false limit 1];
+           
+            eCardEmergencyBackup__c eCardBakUpRec = new eCardEmergencyBackup__c();
+           // System.debug('eCardList::::'+eCardList[0].MemberID__c);
+            if(!eCardList.isEmpty())
+            {
+                eCardBakUpRec = eCardList[0];
+                 //Call ActivateCardApi to Trial Card Api side.
+                String url = '';
+                ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+                Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+                url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.ACTIVATE_CARD_URL).URL__c+programId;
+                Http h = new Http();
+                HttpRequest req = new HttpRequest();
+                req.setMethod(ADC_DTP_WS_CommonLabel.POST);                
+                req.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION,'Bearer '+getToken());
+                req.setHeader(System.label.content_type, 'application/json');
+                req.setHeader(System.Label.x_tc_userid,eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+                req.setEndpoint(url);
+                req.setbody('{"memberNumber": "'+eCardBakUpRec.MemberID__c+'"}');
+                HttpResponse res;
+               
+                res = h.send(req);
+
+                System.debug('res.getStatusCode()--' + res.getStatusCode());
+                System.debug('res.getBody()--' + res.getBody());
+                //string body = res.getBody();
+               
+                updateEmergencyTable(eCardBakUpRec.Id);
+                eCardInfoFromTCMap.put(System.Label.MemberId, eCardBakUpRec.MemberID__c);
+                eCardInfoFromTCMap.put(System.Label.GroupNumber, eCardBakUpRec.GroupNumber__c);
+                eCardInfoFromTCMap.put(System.Label.BIN, eCardBakUpRec.BinID__c);
+                eCardInfoFromTCMap.put(System.Label.Exception, System.Label.None);
+            }
+            else
+            {
+                System.debug('All cards in eCard Emergency Backup object has been used');
+                eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+                eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+                eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+                eCardInfoFromTCMap.put(System.Label.Exception, System.Label.Noecard);
+            }
+            return eCardInfoFromTCMap;
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            eCardInfoFromTCMap.put(System.Label.MemberId, System.Label.None);
+            eCardInfoFromTCMap.put(System.Label.GroupNumber, System.Label.None);
+            eCardInfoFromTCMap.put(System.Label.BIN, System.Label.None);
+            eCardInfoFromTCMap.put(System.Label.Exception, System.Label.Exception);
+            return eCardInfoFromTCMap;
+        }
+    }
+   
+   
+    public static void updateEmergencyTable(ID eId)
+    {
+          String ecardt1;
+        String ecardt2;
+        String ecardt3;
+        String ecardt4;
+        String ecardt5;
+        String ecardt6;
+        String ecardt7;
+        String ecardt8;
+        String ecardt9;
+        String ecardt10;
+        String ecardt11;
+        String ecardt12;
+        String ecardt13;
+        String ecardt14;
+        String ecardt15;
+        String ecardt16;
+        String ecardt17;
+        String ecardt18;
+        String ecardt19;
+        String ecardt20;
+        String ecardt21;
+        String ecardt22;
+        String ecardt23;
+        String ecardt24;
+        String ecardt25;
+        String ecardt26;
+        String ecardt27;
+        String ecardt28;
+        String ecardt29;
+        String ecardt30;
+        String ecardt31;
+        String ecardt32;
+        String ecardt33;
+        String ecardt34;
+        String ecardt35;
+        String ecardt36;
+        String ecardt37;
+        String ecardt38;
+        String ecardt39;
+        String ecardt40;
+        eCardEmergencyBackup__c eCardBackUpRec= [Select Id, IsUsed__c from eCardEmergencyBackup__c where id = : eId];
+        eCardBackUpRec.IsUsed__c = true;
+        update eCardBackUpRec;
+    }
+/*
+ * UFP ADDITIONS ONLY — do not replace or delete legacy ADC_DTP_EcardService methods.
+ *
+ * Paste every method below immediately before the final `}` of the existing
+ * ADC_DTP_EcardService class.
+ */
+
+/**
+ * Requests TrialCard from an in-memory Account. UFP needs this overload because
+ * Screen 2 must call TrialCard before it performs Account or Lead DML.
+ */
+public Map<String, String> geteUFPCardInfo(String cardType, Account acc){
+    if(acc == null) return ufpEcardFailure('Account data is required');
+    try{
+        Date birthdate = ufpPersonBirthdate(acc);
+        if(birthdate == null){
+            return ufpEcardFailure('Person Account Date of Birth is unavailable');
+        }
+        eCardType = cardType;
+        String programId = ufpEcardProgramId(cardType);
+        if(String.isBlank(programId)){
+            return ufpEcardFailure('TrialCard program is not configured for ' + cardType);
+        }
+
+        // UFP must not use the legacy getToken() method. Its exception handler
+        // persists debug information, which prevents the emergency-card callout
+        // when TrialCard authentication or provisioning fails.
+        String accessToken = getUfpToken(cardType);
+        if(String.isBlank(accessToken)){
+            return ufpEcardFailure('TrialCard token could not be obtained');
+        }
+
+        ADC_DTP_CustomSettingSingleton settings = ADC_DTP_CustomSettingSingleton.getInstance();
+        Map<String, eCardKeyValue__c> keyValues = settings.geteCardKeyValue();
+        if(keyValues == null || keyValues.get(System.Label.x_tc_userid) == null){
+            return ufpEcardFailure('TrialCard key configuration is incomplete');
+        }
+
+        HttpRequest request = new HttpRequest();
+        request.setEndpoint(cardType == 'eFSO'
+            ? settings.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.Day_1_URL).URL__c + programId
+            : settings.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.BASIC_ENROLLMENT_URL).URL__c + programId);
+        request.setMethod(ADC_DTP_WS_CommonLabel.POST);
+        request.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION, 'Bearer ' + accessToken);
+        request.setHeader(System.Label.content_type, ADC_DTP_WS_CommonLabel.CONTENT_TYPE_APPLICATION_JSON);
+        request.setHeader(System.Label.x_tc_userid,
+            keyValues.get(System.Label.x_tc_userid).Value__c);
+        request.setTimeout(20000);
+
+        ADC_DTP_DTO_eCardBase.CardBasicEnrollment enrollment =
+            new ADC_DTP_DTO_eCardBase.CardBasicEnrollment();
+        enrollment.demographics = new ADC_DTP_DTO_eCardBase.EnrollmentDemographicsModel();
+        enrollment.demographics.personId = 0;
+        enrollment.demographics.communicationTypes = 2;
+        enrollment.demographics.firstName = acc.FirstName;
+        enrollment.demographics.lastName = acc.LastName;
+        if(acc.Gender__pc == System.Label.Male) enrollment.demographics.gender = 'M';
+        else if(acc.Gender__pc == System.Label.Female) enrollment.demographics.gender = 'F';
+        enrollment.demographics.dateOfBirth = ufpTrialCardDateOfBirth(birthdate);
+        enrollment.demographics.email = acc.PersonEmail;
+        enrollment.demographics.mobilePhone = acc.PersonMobilePhone;
+        enrollment.demographics.homePhone = ufpPersonHomePhone(acc);
+        enrollment.demographics.address1 = acc.BillingStreet;
+        enrollment.demographics.address2 = '';
+        enrollment.demographics.city = acc.BillingCity;
+        enrollment.demographics.state = acc.BillingState;
+        enrollment.demographics.postalCode = acc.BillingPostalCode;
+        enrollment.demographics.memberNumber = '';
+        enrollment.demographics.country = ufpTrialCardCountry(acc.BillingCountry);
+        request.setBody(JSON.serialize(enrollment));
+
+        HttpResponse httpResponse = new Http().send(request);
+        if(httpResponse.getStatusCode() < 200 || httpResponse.getStatusCode() >= 300){
+            return ufpEcardFailure('TrialCard returned HTTP ' + httpResponse.getStatusCode());
+        }
+
+        Map<String, eCardFailureCodes__c> failureCodes =
+            ADC_DTP_CustomSettingSingleton.getInstance().geteCardFailureCodes();
+        Map<String, String> result = new Map<String, String>();
+        if(cardType == 'eFSO'){
+            ADC_DTP_DTO_eCardBase.cRecordResponse3 cardResponse =
+                (ADC_DTP_DTO_eCardBase.cRecordResponse3)JSON.deserialize(
+                    httpResponse.getBody(), ADC_DTP_DTO_eCardBase.cRecordResponse3.class);
+            if(cardResponse == null || !cardResponse.success || cardResponse.data == null ||
+               cardResponse.data.results == null || cardResponse.data.results.isEmpty() ||
+               ufpHasConfiguredFailure(cardResponse.messages, failureCodes)){
+                return ufpEcardFailure('TrialCard did not return an eFSO member');
+            }
+            result.put(System.Label.MemberId, cardResponse.data.results[0].MemberNumber);
+            result.put(System.Label.GroupNumber, cardResponse.data.results[0].SponsorNumber);
+            result.put(System.Label.BIN, cardResponse.data.results[0].Bin);
+        }else{
+            ADC_DTP_DTO_eCardBase.cRecordResponse2 cardResponse =
+                (ADC_DTP_DTO_eCardBase.cRecordResponse2)JSON.deserialize(
+                    httpResponse.getBody(), ADC_DTP_DTO_eCardBase.cRecordResponse2.class);
+            if(cardResponse == null || !cardResponse.success ||
+               ufpHasConfiguredFailure(cardResponse.messages, failureCodes)){
+                return ufpEcardFailure('TrialCard did not return a member');
+            }
+            result.put(System.Label.MemberId, cardResponse.data.MemberNumber);
+            result.put(System.Label.GroupNumber, cardResponse.data.SponsorNumber);
+            result.put(System.Label.BIN, cardResponse.data.Bin);
+        }
+        result.put(System.Label.Exception, System.Label.None);
+        return result;
+    }catch(Exception ex){
+        // Do not persist DebugInfo__c here. UFP must still be able to call the
+        // emergency-card endpoint after a primary TrialCard failure.
+        return ufpEcardFailure(ex.getMessage());
+    }
+}
+
+/**
+ * UFP-only emergency fallback. It reserves a backup card only after TrailCard
+ * returns a successful activation response; legacy lookupOnEmergencytable is unchanged.
+ */
+public Map<String, String> lookupUfpEmergencyEcard(String cardType){
+    try{
+        String programId = ufpEcardProgramId(cardType);
+        if(String.isBlank(programId)){
+            return ufpEcardFailure('Emergency eCard program is not configured');
+        }
+
+        List<eCardEmergencyBackup__c> cards = [
+            SELECT Id, MemberID__c, BinID__c, GroupNumber__c, IsUsed__c
+            FROM eCardEmergencyBackup__c
+            WHERE ProgramID__c = :programId
+              AND IsUsed__c = false
+            LIMIT 1
+            FOR UPDATE
+        ];
+        if(cards.isEmpty()) return ufpEcardFailure(System.Label.Noecard);
+
+        ADC_DTP_CustomSettingSingleton settings = ADC_DTP_CustomSettingSingleton.getInstance();
+        Map<String, eCardKeyValue__c> keyValues = settings.geteCardKeyValue();
+        // Keep this UFP-only fallback free of DML until activation succeeds.
+        String accessToken = getUfpToken(cardType);
+        if(String.isBlank(accessToken) || keyValues == null ||
+           keyValues.get(System.Label.x_tc_userid) == null){
+            return ufpEcardFailure('Emergency eCard activation configuration is incomplete');
+        }
+
+        eCardEmergencyBackup__c backup = cards[0];
+        HttpRequest request = new HttpRequest();
+        request.setMethod(ADC_DTP_WS_CommonLabel.POST);
+        request.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION, 'Bearer ' + accessToken);
+        request.setHeader(System.Label.content_type, 'application/json');
+        request.setHeader(System.Label.x_tc_userid,
+            keyValues.get(System.Label.x_tc_userid).Value__c);
+        request.setEndpoint(settings.geteCardEndpointSetting()
+            .get(ADC_DTP_WS_CommonLabel.ACTIVATE_CARD_URL).URL__c + programId);
+        request.setBody('{"memberNumber": "' + backup.MemberID__c + '"}');
+        request.setTimeout(20000);
+
+        HttpResponse activation = new Http().send(request);
+        if(activation.getStatusCode() < 200 || activation.getStatusCode() >= 300){
+            return ufpEcardFailure(
+                'Emergency eCard activation returned HTTP ' + activation.getStatusCode()
+            );
+        }
+
+        backup.IsUsed__c = true;
+        update backup;
+        Map<String, String> result = new Map<String, String>();
+        result.put(System.Label.MemberId, backup.MemberID__c);
+        result.put(System.Label.GroupNumber, backup.GroupNumber__c);
+        result.put(System.Label.BIN, backup.BinID__c);
+        result.put(System.Label.Exception, System.Label.None);
+        return result;
+    }catch(Exception ex){
+        return ufpEcardFailure(ex.getMessage());
+    }
+}
+
+/** Returns the configured TrialCard program id. */
+private static String ufpEcardProgramId(String cardType){
+    Map<String, eCardProgramSetting__c> programs =
+        ADC_DTP_CustomSettingSingleton.getInstance().geteCardProgram();
+    if(programs == null) return null;
+    for(eCardProgramSetting__c programRec : programs.values()){
+        if(programRec.CardType__c == cardType) return programRec.ProgramId__c;
+    }
+    return null;
+}
+
+/** Formats date values as TrialCard expects. */
+private static String ufpTrialCardDateOfBirth(Date birthDate){
+    if(birthDate == null) return null;
+    List<String> parts = birthDate.format().split('/');
+    for(Integer indexValue = 0; indexValue < parts.size(); indexValue++){
+        if(parts[indexValue].length() == 1) parts[indexValue] = '0' + parts[indexValue];
+    }
+    return String.join(parts, '/');
+}
+
+/** Uses the Person Account landline field, or Account.Phone only if the org does not expose it. */
+private static String ufpPersonHomePhone(Account accountRec){
+    if(accountRec == null) return null;
+    String fieldName = Account.SObjectType.getDescribe().fields.getMap().containsKey('PersonHomePhone')
+        ? 'PersonHomePhone'
+        : 'Phone';
+    Object value = accountRec.get(fieldName);
+    return value == null ? null : String.valueOf(value);
+}
+
+/** Reads DOB dynamically so UFP returns a controlled error instead of an invalid Account SOQL column error. */
+private static Date ufpPersonBirthdate(Account accountRec){
+    if(accountRec == null ||
+       !Account.SObjectType.getDescribe().fields.getMap().containsKey('PersonBirthdate')){
+        return null;
+    }
+    Object value = accountRec.get('PersonBirthdate');
+    return value instanceof Date ? (Date)value : null;
+}
+
+/** Normalizes United States values for TrialCard. */
+private static String ufpTrialCardCountry(String country){
+    if(String.isBlank(country) || country.equalsIgnoreCase(System.Label.USA) ||
+       country.equalsIgnoreCase(System.Label.UnitedStates)){
+        return System.Label.US;
+    }
+    return country;
+}
+
+/** Checks existing TrialCard failure-code custom settings. */
+private static Boolean ufpHasConfiguredFailure(
+    List<String> messages,
+    Map<String, eCardFailureCodes__c> failureCodes
+){
+    if(messages == null || failureCodes == null) return false;
+    for(String message : messages){
+        if(failureCodes.containsKey(message)) return true;
+    }
+    return false;
+}
+
+/** Returns the existing eCard map error contract. */
+private static Map<String, String> ufpEcardFailure(String reason){
+    Map<String, String> result = new Map<String, String>();
+    result.put(System.Label.MemberId, System.Label.None);
+    result.put(System.Label.GroupNumber, System.Label.None);
+    result.put(System.Label.BIN, System.Label.None);
+    result.put(System.Label.Exception,
+        String.isBlank(reason) ? System.Label.Exception : reason);
+    return result;
+}
+
+/**
+ * Obtains a TrialCard token for UFP without calling the legacy token methods.
+ * It deliberately performs no DML, debug-record persistence, or cache writes,
+ * so the caller can still attempt the emergency-card callout after a failure.
+ */
+public String getUfpToken(String cardType){
+    String audienceKey = cardType == 'eFSO'
+        ? 'eFSO_audience_id'
+        : System.Label.audience_id;
+    return getUfpTokenForAudience(audienceKey);
+}
+
+/** Obtains the TrialCard token configured specifically for the reissue-expiry API. */
+public String getUfpTerminateToken(){
+    return getUfpTokenForAudience(System.Label.terminateCardAudience_id);
+}
+
+/** Obtains a no-DML UFP token for the supplied TrialCard audience custom-setting key. */
+private String getUfpTokenForAudience(String audienceKey){
+    try{
+        // Reuse only the in-memory token for this service instance. Do not use
+        // the legacy platform-cache/debug path in a UFP transaction.
+        if(!String.isBlank(token)){
+            return token;
+        }
+        ADC_DTP_CustomSettingSingleton settings =
+            ADC_DTP_CustomSettingSingleton.getInstance();
+        if(settings == null || settings.geteCardEndpointSetting() == null){
+            return null;
+        }
+
+        Map<String, eCardKeyValue__c> keyValues = settings.geteCardKeyValue();
+        if(keyValues == null ||
+           keyValues.get(System.Label.content_type) == null ||
+           keyValues.get(System.Label.accept) == null ||
+           keyValues.get(System.Label.cachecontrol) == null ||
+           keyValues.get(System.Label.grant_type) == null ||
+           keyValues.get(System.Label.NewClientId) == null ||
+           keyValues.get(System.Label.username) == null){
+            return null;
+        }
+
+        if(keyValues.get(audienceKey) == null){
+            return null;
+        }
+
+        if(!settings.geteCardEndpointSetting()
+            .containsKey(ADC_DTP_WS_CommonLabel.Token_Service_URL)){
+            return null;
+        }
+        String tokenEndpoint = settings.geteCardEndpointSetting()
+            .get(ADC_DTP_WS_CommonLabel.Token_Service_URL).URL__c;
+        if(String.isBlank(tokenEndpoint)) return null;
+
+        Blob encryptedSalt = getUfpSalt(keyValues);
+        if(encryptedSalt == null){
+            return null;
+        }
+
+        HttpRequest request = new HttpRequest();
+        request.setMethod(ADC_DTP_WS_CommonLabel.POST);
+        request.setEndpoint(tokenEndpoint);
+        request.setTimeout(20000);
+        request.setHeader(System.Label.content_type,
+            keyValues.get(System.Label.content_type).Value__c);
+        request.setHeader(System.Label.accept,
+            keyValues.get(System.Label.accept).Value__c);
+        request.setHeader(System.Label.cachecontrol,
+            keyValues.get(System.Label.cachecontrol).Value__c);
+        request.setBody(
+            System.Label.audience_id + '=' + keyValues.get(audienceKey).Value__c +
+            '&' + System.Label.grant_type + '=' + keyValues.get(System.Label.grant_type).Value__c +
+            '&' + System.Label.ClientId + '=' + keyValues.get(System.Label.NewClientId).Value__c +
+            '&' + System.Label.username + '=' + keyValues.get(System.Label.username).Value__c +
+            '&' + System.Label.password + '=' + EncodingUtil.urlEncode(
+                EncodingUtil.base64Encode(encryptedSalt), ADC_DTP_WS_CommonLabel.UTF_8
+            )
+        );
+
+        HttpResponse response = new Http().send(request);
+        if(response == null || response.getStatusCode() < 200 || response.getStatusCode() >= 300){
+            return null;
+        }
+        Map<String, Object> payload =
+            (Map<String, Object>)JSON.deserializeUntyped(response.getBody());
+        Object accessToken = payload == null ? null :
+            payload.get(ADC_DTP_WS_CommonLabel.ACCESS_TOKEN);
+        String result = accessToken == null ? null : String.valueOf(accessToken);
+        if(result == 'null' || String.isBlank(result)){
+            return null;
+        }
+        token = result;
+        return token;
+    }catch(Exception ignored){
+        return null;
+    }
+}
+
+/** Retrieves and encrypts the TrialCard salt without invoking legacy debug DML. */
+private Blob getUfpSalt(Map<String, eCardKeyValue__c> keyValues){
+    try{
+        ADC_DTP_CustomSettingSingleton settings =
+            ADC_DTP_CustomSettingSingleton.getInstance();
+        if(settings == null || settings.geteCardEndpointSetting() == null ||
+           !settings.geteCardEndpointSetting().containsKey(ADC_DTP_WS_CommonLabel.SALT_URL)){
+            return null;
+        }
+        String saltEndpoint = settings.geteCardEndpointSetting()
+            .get(ADC_DTP_WS_CommonLabel.SALT_URL).URL__c;
+        if(String.isBlank(saltEndpoint)) return null;
+
+        HttpRequest request = new HttpRequest();
+        request.setMethod(ADC_DTP_WS_CommonLabel.POST);
+        request.setEndpoint(saltEndpoint);
+        request.setTimeout(20000);
+        request.setHeader(System.Label.content_type,
+            keyValues.get(System.Label.content_type).Value__c);
+        request.setHeader(System.Label.accept,
+            keyValues.get(System.Label.accept).Value__c);
+        request.setHeader(System.Label.cachecontrol,
+            keyValues.get(System.Label.cachecontrol).Value__c);
+        request.setBody('{}');
+
+        HttpResponse response = new Http().send(request);
+        if(response == null || response.getStatusCode() < 200 || response.getStatusCode() >= 300){
+            return null;
+        }
+        Map<String, Object> payload =
+            (Map<String, Object>)JSON.deserializeUntyped(response.getBody());
+        Object saltValue = payload == null ? null : payload.get('salt');
+        if(saltValue == null || String.isBlank(String.valueOf(saltValue))){
+            return null;
+        }
+        String passwordMaterial = 'A.' + String.valueOf(saltValue) + '.' +
+            System.Label.SaltPassword;
+        return Crypto.encrypt(
+            'AES256',
+            EncodingUtil.base64Decode(System.Label.SaltAesKey),
+            EncodingUtil.base64Decode(System.Label.SaltIV),
+            Blob.valueOf(passwordMaterial)
+        );
+    }catch(Exception ignored){
+        return null;
+    }
+}
+}

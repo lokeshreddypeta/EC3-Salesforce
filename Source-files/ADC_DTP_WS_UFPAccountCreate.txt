@@ -1,0 +1,2342 @@
+/**
+ * Universal Form REST endpoint for the three-commit website journey.
+ *
+ * Commit 1 requires First Name, Last Name, Email, Acquisition Program, and
+ * Stage. It identifies a Person Account using First Name, Last Name, and Email.
+ * For one Account, it saves the supplied Acquisition Program so the existing
+ * synchronous Enrollment Flow selects or creates the Account-plus-Program
+ * Enrollment, then writes the supplied Stage to that Enrollment. When that Account
+ * has a populated Person Mobile Phone, its phone and SMS Opt In
+ * are also returned with the normal single-Account response. When no Account
+ * exists, EC3 reuses the latest matching open Lead or creates a Lead and merges
+ * the supplied Stage into Lead.Stage__c. This prevents duplicate Lead creation
+ * when more than one Lead has the same name and email. A multiple Account match
+ * deliberately returns only the status code and status message and changes nothing.
+ * Stage is an interface value and is persisted without translation. Current approved
+ * examples are MFS1/MFS2/MFS3 for MyFreeStyle Program, Libre support1/2/3 for
+ * CDCES Program, GSP1/GSP2/GSP3 for GSP Program, and Libre support1 and GSP1 /
+ * Libre support2 and GSP2 / Libre support3 and GSP3 for CDCES Program and GSP Program.
+ *
+ * Commit 2 requires Acquisition Program and Stage and accepts exactly one Account
+ * correlation ID or Lead ID. An Account ID is the confirmed Screen-1 continuation
+ * reference and is updated directly, including a
+ * changed last name, ZIP Code, or mobile number. A Lead ID is resolved against
+ * Person Accounts using First Name, Email, DOB, and one corroborating value from
+ * Last Name, ZIP Code, or Mobile Number before it is converted. It completes the
+ * eligibility fields, converts a Lead when needed, updates the Enrollment matching
+ * Account plus Acquisition Program. For the Website application requests using
+ * GSP Program, CDCES Program, or CDCES Program and GSP Program, it saves the Account and Enrollment Stage
+ * but deliberately skips only UFP eFSO eligibility and eCard automation. Every
+ * other Acquisition Program retains the established eFSO/eCard behavior.
+ * For the United States UFP journey, Primary Street and Primary City are optional.
+ * DOB, Gender, State/Province, ZIP, and certification answers are optional for
+ * Screen 2 Account updates. Missing or non-qualifying eligibility answers never
+ * block Account, Lead-conversion, or Enrollment processing; the configurable
+ * eligibility evaluator returns an ineligible/no-card result instead.
+ * When a website request supplies the patient/self eligibility certification,
+ * any previously saved caregiver and dependent-certification values are cleared
+ * so a prior Someone-I-Care-For journey cannot affect a later My-Self journey.
+ * Mobile and SMS Opt-In are changed together only when a usable mobile number is
+ * supplied; a blank mobile never clears either saved value. The endpoint defaults
+ * a missing country to USA when either State/Province or ZIP Code is present.
+ * TrialCard work occurs before Account, Lead, Enrollment, Case, or eCard DML because
+ * Salesforce does not allow a synchronous callout after uncommitted work.
+ * A reissue is automatic only when an Account correlation has an existing
+ * Fulfilled eFSO fulfillment whose expiration date is before today, the Account
+ * remains Enrolled and Not Redeemed, and a fresh Screen-2 eligibility evaluation
+ * passes. A valid unexpired fulfilled eFSO card is returned to the website
+ * without creating another card, unless the latest Previous Meter and Product
+ * Interested values make the voucher ineligible. The
+ * website Reissued flag is ignored. A Lead correlation can never issue or
+ * reissue a card.
+ * A completed Salesforce reissue schedules the external TrialCard reactivation
+ * and expiry-date update asynchronously after DML commits. Sync failures are
+ * logged and emailed to operations without reversing the Salesforce reissue.
+ *
+ * Commit 3 requires Acquisition Program and Stage and accepts an Account correlation ID only. It updates the diabetes answers
+ * and matching Enrollment Stage. It never converts a Lead, evaluates eligibility,
+ * calls TrialCard, or creates another eCard. Its website response returns the
+ * diabetes fields, confirmed Enrollment Stage, Account ID, and final status.
+ *
+ * The website response is deliberately scoped by screen. Screen 1 returns the
+ * Account ID or Lead ID and status. Screen 2 returns committed Account values,
+ * confirmed Enrollment Stage, final Free Sensor Offer status, reissue flag,
+ * eCard data, and status. Screen 3 returns committed diabetes values, confirmed
+ * Enrollment Stage, Account ID, and status. Null or blank optional values are
+ * omitted, except Insurance Type and Insurance Subtype which are intentionally
+ * returned for Screen 2 even when blank; statusCode and statusMessage are final.
+ *
+ * Website status contract: 200 Account Updated; 205 Single Account Found;
+ * 206 Multiple Accounts Found; 207 No Account Found; 212 Account created;
+ * 217 Account Exists eCard created; 226 Account created and Not Eligible;
+ * 401 Exception occurred while creating Account; 402 Exception occurred while
+ * updating Account; 400 mandatory Stage or Acquisition Program value is missing.
+ * For the three specified eFSO-bypass programs, Screen 2 returns
+ * 200 after an Account update or 212 after a new Person Account is created; no
+ * eFSO card is evaluated or issued.
+ */
+@RestResource(urlMapping='/api/UFPAccountCreate')
+global with sharing class ADC_DTP_WS_UFPAccountCreate {
+
+    private static final String EFSO_CARD_TYPE = 'eFSO';
+    private static final String EFSO_FULFILLMENT_TYPE = 'Email';
+    private static final Integer EFSO_DURATION_DAYS = 60;
+    /* Website Acquisition Program values that must not automatically evaluate or issue eFSO. */
+    private static final Set<String> UFP_EFSO_AUTOMATION_BYPASS_PROGRAMS = new Set<String>{
+        'GSP Program',
+        'CDCES Program',
+        'CDCES Program and GSP Program'
+    };
+    // Operational notification requested for a successful emergency-backup issue.
+    private static final String EMERGENCY_BACKUP_NOTIFICATION_EMAIL = 'lokesh.peta@abbott.com';
+
+    private static final String STATUS_UPDATED = '200';
+    private static final String STATUS_SINGLE_ACCOUNT = '205';
+    private static final String STATUS_MULTI_ACCOUNT = '206';
+    private static final String STATUS_NO_ACCOUNT = '207';
+    private static final String STATUS_ACCOUNT_CREATED = '212';
+    private static final String STATUS_EFSO_CREATED = '217';
+    private static final String STATUS_NOT_ELIGIBLE = '226';
+    private static final String STATUS_CARD_ERROR = '401';
+    private static final String STATUS_UPDATE_ERROR = '402';
+    private static final String STATUS_VALIDATION_ERROR = '400';
+
+    private static final String MESSAGE_ACCOUNT_UPDATED = 'Account Updated';
+    private static final String MESSAGE_SINGLE_ACCOUNT = 'Single Account Found';
+    private static final String MESSAGE_MULTIPLE_ACCOUNTS = 'Multiple Accounts Found';
+    private static final String MESSAGE_NO_ACCOUNT = 'No Account Found';
+    private static final String MESSAGE_ACCOUNT_CREATED = 'Account created';
+    private static final String MESSAGE_EFSO_CREATED = 'Account Exists eCard created';
+    private static final String MESSAGE_NOT_ELIGIBLE = 'Account created and Not Eligible';
+    private static final String MESSAGE_CREATE_ERROR = 'Exception occurred while creating Account';
+    private static final String MESSAGE_UPDATE_ERROR = 'Exception occurred while updating Account';
+    private static final String MESSAGE_STAGE_REQUIRED = 'Stage value is missing';
+    private static final String MESSAGE_ACQUISITION_PROGRAM_REQUIRED = 'Acquisition Program value is missing';
+
+    private static final String RESPONSE_SCREEN_1 = 'SCREEN_1';
+    private static final String RESPONSE_SCREEN_2 = 'SCREEN_2';
+    private static final String RESPONSE_SCREEN_3 = 'SCREEN_3';
+
+    /* Screen 2 website fields: Account basics first, then eligibility answers. */
+    private static final List<String> SCREEN_2_RESPONSE_BASE_FIELDS = new List<String>{
+        'firstName', 'lastName', 'email', 'DOB', 'Gender', 'phone', 'HomePhone',
+        'primaryStreet', 'primaryCity', 'primaryStateProvince',
+        'primaryZipPostalCode', 'primaryCountry', 'PreviousMeter',
+        'insuranceType', 'InsurancesubType', 'InsuranceCompanyName',
+        'EligiblitySelfCertification', 'marketingOptIn', 'OptInVersion',
+        'Day1ProgramConsent', 'AcquisitionProgram', 'ProductInterested',
+        'CaregiverFirstName', 'CaregiverLastName', 'CaregiverAgeConsent',
+        'DependentSelfCertification'
+    };
+
+    /* Transaction-scoped response context; reset for every REST request. */
+    @TestVisible private static String websiteResponseScreen;
+    @TestVisible private static Account websiteResponseAccount;
+    @TestVisible private static Boolean websiteResponseMinimal;
+    @TestVisible private static Map<String, Object> websiteResponsePayload;
+
+    /** Executes one UFP request and writes its ordered website response. */
+    @HttpPost
+    global static void createAccount(){
+        ADC_DTP_DTO_Base.ResponseAccountLookup response = processRequest();
+        if(RestContext.response != null){
+            // The established UFP contract keeps business status in the JSON body.
+            RestContext.response.statusCode = 200;
+            RestContext.response.addHeader('Content-Type', 'application/json');
+            RestContext.response.responseBody = Blob.valueOf(
+                serializeWebsiteResponse(buildWebsiteResponse(response))
+            );
+        }
+    }
+
+    /** Builds the screen-specific website response without changing persisted business values. */
+    @TestVisible
+    private static Map<String, Object> buildWebsiteResponse(
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        Map<String, Object> body = new Map<String, Object>();
+        if(isMinimalResponse()){
+            body.put('statusCode', response == null ? null : response.statusCode);
+            body.put('statusMessage', response == null ? null : response.statusMessage);
+            return body;
+        }
+        if(websiteResponseScreen == RESPONSE_SCREEN_1){
+            appendScreen1MatchedAccountContactValues(body);
+        }else if(websiteResponseScreen == RESPONSE_SCREEN_2){
+            appendScreen2AccountValues(body);
+        }else if(websiteResponseScreen == RESPONSE_SCREEN_3){
+            appendScreen3PayloadValues(body, response);
+        }
+        appendServerResponseValues(body, response);
+        return body;
+    }
+
+    /** Adds persisted Screen 2 values; insurance fields are returned even when intentionally blank. */
+    private static void appendScreen2AccountValues(Map<String, Object> body){
+        Account accountRec = websiteResponseAccount;
+        for(String fieldName : getScreen2ResponseFieldNames()){
+            Object persistedValue = getPersistedScreen2AccountValue(accountRec, fieldName);
+            if(isInsuranceResponseField(fieldName)){
+                body.put(fieldName, persistedValue);
+            }else{
+                putIfResponseValue(body, fieldName, persistedValue);
+            }
+        }
+    }
+
+    /** Adds phone and SMS Opt In only for a matched Account that has a committed mobile number. */
+    private static void appendScreen1MatchedAccountContactValues(Map<String, Object> body){
+        Account accountRec = websiteResponseAccount;
+        if(accountRec == null || String.isBlank(accountRec.PersonMobilePhone)) return;
+        putIfResponseValue(body, 'phone', accountRec.PersonMobilePhone);
+        putIfResponseValue(body, 'SMSOptIn', accountRec.SMSOptIn__pc);
+    }
+
+    /** Adds persisted Screen 3 diabetes values and the confirmed Enrollment Stage. */
+    private static void appendScreen3PayloadValues(
+        Map<String, Object> body,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        Account accountRec = websiteResponseAccount;
+        putIfResponseValue(body, 'diabetesType', accountRec == null ? null : accountRec.DiabetesType__pc);
+        putIfResponseValue(body, 'DiabetesTreatment', accountRec == null ? null : accountRec.UFP_Diabetes_Treatment__pc);
+        putIfResponseValue(body, 'Stage', response == null ? null : response.Stage);
+    }
+
+    /** Adds only the EC3-owned values permitted by the response contract for the routed screen. */
+    private static void appendServerResponseValues(
+        Map<String, Object> body,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        Id accountId = response == null
+            ? null
+            : toSalesforceId(String.valueOf(response.SalesforceAccountID));
+        if(accountId == null && websiteResponseAccount != null){
+            accountId = websiteResponseAccount.Id;
+        }
+        if(websiteResponseScreen == RESPONSE_SCREEN_1){
+            if(accountId != null){
+                body.put('SalesforceAccountID', accountId);
+            }else if(response != null && !String.isBlank(response.leadID)){
+                body.put('leadID', response.leadID);
+            }
+        }else if(websiteResponseScreen == RESPONSE_SCREEN_2){
+            if(accountId != null){
+                body.put('SalesforceAccountID', accountId);
+            }
+            body.put('Stage', response == null ? null : response.Stage);
+            body.put('FreeSensorOfferstatus', websiteResponseAccount == null
+                ? null : websiteResponseAccount.FreeSensorOfferstatus__c);
+            body.put('Reissued', response == null ? null : response.Reissued);
+            body.put('eCard', toWebsiteEcardDetails(response == null ? null : response.eCard));
+        }else if(websiteResponseScreen == RESPONSE_SCREEN_3){
+            if(accountId != null){
+                body.put('SalesforceAccountID', accountId);
+            }
+        }
+        body.put('statusCode', response == null ? null : response.statusCode);
+        body.put('statusMessage', response == null ? null : response.statusMessage);
+    }
+
+    /** Converts the eCard response into the explicit Screen-2 website contract, including fulfillment type. */
+    private static Map<String, Object> toWebsiteEcardDetails(
+        ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo ecard
+    ){
+        if(ecard == null) return null;
+
+        Map<String, Object> details = new Map<String, Object>();
+        putIfResponseValue(details, 'memberId', ecard.memberId);
+        putIfResponseValue(details, 'groupId', ecard.groupId);
+        putIfResponseValue(details, 'binNumber', ecard.binNumber);
+        putIfResponseValue(details, 'issueDate', ecard.issueDate);
+        putIfResponseValue(details, 'expirationDate', ecard.expirationDate);
+        putIfResponseValue(details, 'fulfillmentType', EFSO_FULFILLMENT_TYPE);
+        putIfResponseValue(details, 'cardType', ecard.cardType);
+        putIfResponseValue(details, 'status', ecard.status);
+        return details.isEmpty() ? null : details;
+    }
+
+    /** Returns true only for a deliberate Screen-1 multiple-Account response. */
+    private static Boolean isMinimalResponse(){
+        return websiteResponseMinimal == true;
+    }
+
+    /** Serializes the compact response with status fields always last. */
+    private static String serializeWebsiteResponse(Map<String, Object> body){
+        if(body == null) body = new Map<String, Object>();
+        JSONGenerator generator = JSON.createGenerator(false);
+        generator.writeStartObject();
+
+        if(isMinimalResponse()){
+            writeWebsiteResponseField(generator, body, 'statusCode');
+            writeWebsiteResponseField(generator, body, 'statusMessage');
+            generator.writeEndObject();
+            return generator.getAsString();
+        }
+
+        if(websiteResponseScreen == RESPONSE_SCREEN_1){
+            // Screen 1 returns one correlation ID, never both or an explicit null ID.
+            if(body.containsKey('SalesforceAccountID')){
+                writeWebsiteResponseField(generator, body, 'SalesforceAccountID');
+                writeWebsiteResponseField(generator, body, 'phone');
+                writeWebsiteResponseField(generator, body, 'SMSOptIn');
+            }else if(body.containsKey('leadID')){
+                writeWebsiteResponseField(generator, body, 'leadID');
+            }
+        }else if(websiteResponseScreen == RESPONSE_SCREEN_2){
+            writeScreen2PayloadFields(generator, body);
+            if(body.containsKey('SalesforceAccountID')){
+                writeWebsiteResponseField(generator, body, 'SalesforceAccountID');
+            }
+            writeWebsiteResponseField(generator, body, 'Stage');
+            writeWebsiteResponseField(generator, body, 'FreeSensorOfferstatus');
+            writeWebsiteResponseField(generator, body, 'Reissued');
+            writeWebsiteResponseField(generator, body, 'eCard');
+        }else if(websiteResponseScreen == RESPONSE_SCREEN_3){
+            writeWebsiteResponseField(generator, body, 'diabetesType');
+            writeWebsiteResponseField(generator, body, 'DiabetesTreatment');
+            writeWebsiteResponseField(generator, body, 'Stage');
+            if(body.containsKey('SalesforceAccountID')){
+                writeWebsiteResponseField(generator, body, 'SalesforceAccountID');
+            }
+        }
+        writeWebsiteResponseField(generator, body, 'statusCode');
+        writeWebsiteResponseField(generator, body, 'statusMessage');
+        generator.writeEndObject();
+        return generator.getAsString();
+    }
+
+    /** Writes echoed Screen 2 fields in deterministic alphabetical order for stable website testing. */
+    private static void writeScreen2PayloadFields(
+        JSONGenerator generator,
+        Map<String, Object> body
+    ){
+        for(String fieldName : getScreen2ResponseFieldNames()){
+            if(isInsuranceResponseField(fieldName) && body.containsKey(fieldName)){
+                Object insuranceValue = body.get(fieldName);
+                if(insuranceValue == null) generator.writeNullField(fieldName);
+                else generator.writeObjectField(fieldName, insuranceValue);
+            }else{
+                writeWebsiteResponseField(generator, body, fieldName);
+            }
+        }
+    }
+
+    /** Identifies the two Screen 2 insurance fields that must be returned even when blank. */
+    private static Boolean isInsuranceResponseField(String fieldName){
+        return !String.isBlank(fieldName) &&
+            (fieldName.equalsIgnoreCase('insuranceType') ||
+             fieldName.equalsIgnoreCase('InsurancesubType'));
+    }
+
+    /** Returns persisted Screen 2 fields first, then supplied mapped field names in stable order. */
+    private static List<String> getScreen2ResponseFieldNames(){
+        List<String> fieldNames = new List<String>();
+        Set<String> includedNames = new Set<String>();
+        for(String fieldName : SCREEN_2_RESPONSE_BASE_FIELDS){
+            fieldNames.add(fieldName);
+            includedNames.add(fieldName.toLowerCase());
+        }
+        for(String fieldName : getEchoedPayloadFieldNames()){
+            if(!includedNames.contains(fieldName.toLowerCase())) fieldNames.add(fieldName);
+        }
+        return fieldNames;
+    }
+
+    /** Resolves a website response key to its committed Person Account value. */
+    private static Object getPersistedScreen2AccountValue(Account accountRec, String fieldName){
+        if(accountRec == null || String.isBlank(fieldName)) return null;
+        String fieldKey = fieldName.toLowerCase();
+        if(fieldKey == 'type') return accountRec.Type;
+        if(fieldKey == 'firstname') return accountRec.FirstName;
+        if(fieldKey == 'middlename') return accountRec.MiddleName;
+        if(fieldKey == 'lastname') return accountRec.LastName;
+        if(fieldKey == 'email') return accountRec.PersonEmail;
+        if(fieldKey == 'phone') return accountRec.PersonMobilePhone;
+        if(fieldKey == 'homephone') return accountRec.get(personHomePhoneFieldApiName());
+        if(fieldKey == 'dob'){
+            Date birthdate = getPersonBirthdate(accountRec);
+            return birthdate == null ? null : String.valueOf(birthdate);
+        }
+        if(fieldKey == 'gender') return accountRec.Gender__pc;
+        if(fieldKey == 'marketingoptin') return accountRec.MarketingOptIn__pc;
+        if(fieldKey == 'smsoptin') return accountRec.SMSOptIn__pc;
+        if(fieldKey == 'preferredcontactmethod') return accountRec.PreferredContactMethod__pc;
+        if(fieldKey == 'rxretrievaloptin') return accountRec.RxRetrievalOptIn__pc;
+        if(fieldKey == 'numberoftests') return accountRec.NumberOfTests__pc;
+        if(fieldKey == 'previousmeter') return accountRec.PreviousMeterCGMBrand__pc;
+        if(fieldKey == 'primarystreet' || fieldKey == 'primarystreet1') return accountRec.PersonMailingStreet;
+        if(fieldKey == 'primarycity') return accountRec.PersonMailingCity;
+        if(fieldKey == 'primarystateprovince') return accountRec.PersonMailingState;
+        if(fieldKey == 'primaryzippostalcode') return accountRec.PersonMailingPostalCode;
+        if(fieldKey == 'primarycountry') return accountRec.PersonMailingCountry;
+        if(fieldKey == 'insurancetype') return accountRec.InsuranceType__pc;
+        if(fieldKey == 'insurancesubtype') return accountRec.InsuranceSubType__pc;
+        if(fieldKey == 'othergovtinsurancename') return accountRec.OtherGovtInsuranceType__pc;
+        if(fieldKey == 'insurancecompanyname') return accountRec.InsuranceCompanyName__pc;
+        if(fieldKey == 'insulinuse') return accountRec.InsulinUse__pc;
+        if(fieldKey == 'ufpinsulinusage') return accountRec.ufp_insulin_usage__pc;
+        if(fieldKey == 'leadsource') return accountRec.PersonLeadSource;
+        if(fieldKey == 'accountorigin') return accountRec.Account_Origin__pc;
+        if(fieldKey == 'acquisitionprogram') return accountRec.AcquisitionProgram__c;
+        if(fieldKey == 'acquisitiondate'){
+            return accountRec.AcquisitionDate__c == null ? null : String.valueOf(accountRec.AcquisitionDate__c);
+        }
+        if(fieldKey == 'eligiblityselfcertification' || fieldKey == 'eligibilityselfcertification'){
+            return accountRec.EligibilitySelfCertification__c;
+        }
+        if(fieldKey == 'dexcomserialnumber') return accountRec.DexcomSerialNumber__pc;
+        if(fieldKey == 'testingsuppliertype') return accountRec.TestingSupplierType__pc;
+        if(fieldKey == 'readerserialnumber') return accountRec.ReaderSerialNumber__pc;
+        if(fieldKey == 'optinversion') return accountRec.OptInVersion__pc;
+        if(fieldKey == 'homedeliveryconsent') return accountRec.HomeDeliveryConsent__pc;
+        if(fieldKey == 'consentdate'){
+            return accountRec.Consent_Date__pc == null ? null : String.valueOf(accountRec.Consent_Date__pc);
+        }
+        if(fieldKey == 'diabetestype') return accountRec.DiabetesType__pc;
+        if(fieldKey == 'diabetestreatment') return accountRec.UFP_Diabetes_Treatment__pc;
+        if(fieldKey == 'deliveryoption') return accountRec.Delivery_Option__pc;
+        if(fieldKey == 'homeactivationreferral') return accountRec.Home_Activation_Referral__pc;
+        if(fieldKey == 'partnerredirect') return accountRec.Partner_Redirect__pc;
+        if(fieldKey == 'homeactivationprogramstatus') return accountRec.homeActivationStatus__c;
+        if(fieldKey == 'diabetesmanagement') return accountRec.Diabetes_Management__pc;
+        if(fieldKey == 'diabetesmanagementinsights') return accountRec.Diabetes_Management_Insights__pc;
+        if(fieldKey == 'productannouncements') return accountRec.Product_Announcements__pc;
+        if(fieldKey == 'dietexerciseguidance') return accountRec.Diet_Exercise_Guidance__pc;
+        if(fieldKey == 'diabetesconfidence') return accountRec.Diabetes_Confidence__pc;
+        if(fieldKey == 'freestylelibrelinkappusage') return accountRec.FreeStyle_LibreLink_app_Usage__pc;
+        if(fieldKey == 'freestyleday1program') return accountRec.FreeStyleDay1Program__pc;
+        if(fieldKey == 'day1programconsent') return accountRec.Day1ProgramConsent__pc;
+        if(fieldKey == 'day1emailcode') return accountRec.Day1EmailCode__pc;
+        if(fieldKey == 'day1programenrollmentsource') return accountRec.Day1ProgramEnrollmentSource__pc;
+        if(fieldKey == 'productinterested') return accountRec.Product_Interested__c;
+        if(fieldKey == 'caregiverfirstname') return accountRec.Caregiver_First_Name__c;
+        if(fieldKey == 'caregiverlastname') return accountRec.Caregiver_Last_Name__c;
+        if(fieldKey == 'caregiverageconsent') return accountRec.Caregiver_Age_Consent__c;
+        if(fieldKey == 'dependentselfcertification' ||
+           fieldKey == 'dependenteligibilityselfcertification' ||
+           fieldKey == 'dependenteligiblityselfcertification'){
+            return accountRec.DependentSelfCertification__c;
+        }
+        if(fieldKey == 'callrequestindicator') return accountRec.X1_Call_Request_Indicator__c;
+        if(fieldKey == 'preferredcommunicationtime') return accountRec.Preferred_Communication_Time__c;
+        if(fieldKey == 'nonenglishlanguagesupportindicator'){
+            return accountRec.Non_English_Language_Support_Indicator__c;
+        }
+        if(fieldKey == 'languagerequested') return accountRec.Language_Requested__c;
+        if(fieldKey == 'utmcampaign') return accountRec.UTM_Campaign__c;
+        if(fieldKey == 'pgsauthorizedinfo') return accountRec.PGSAuthorizedInfo__pc;
+        return null;
+    }
+
+    /** Returns safe website field names that can be resolved from the committed Account. */
+    private static List<String> getEchoedPayloadFieldNames(){
+        List<String> fieldNames = new List<String>();
+        if(websiteResponsePayload == null) return fieldNames;
+        Set<String> remainingNames = new Set<String>();
+        for(String fieldName : websiteResponsePayload.keySet()){
+            if(!isServerOwnedResponseField(fieldName)) remainingNames.add(fieldName);
+        }
+        for(String orderedFieldName : SCREEN_2_RESPONSE_BASE_FIELDS){
+            for(String suppliedFieldName : remainingNames){
+                if(suppliedFieldName.equalsIgnoreCase(orderedFieldName)){
+                    fieldNames.add(suppliedFieldName);
+                    break;
+                }
+            }
+        }
+        List<String> trailingFieldNames = new List<String>();
+        for(String suppliedFieldName : remainingNames){
+            Boolean isBaseField = false;
+            for(String orderedFieldName : SCREEN_2_RESPONSE_BASE_FIELDS){
+                if(suppliedFieldName.equalsIgnoreCase(orderedFieldName)){
+                    isBaseField = true;
+                    break;
+                }
+            }
+            if(!isBaseField) trailingFieldNames.add(suppliedFieldName);
+        }
+        trailingFieldNames.sort();
+        fieldNames.addAll(trailingFieldNames);
+        return fieldNames;
+    }
+
+    /** Prevents correlation, Enrollment Stage, eligibility, eCard, and status fields from being echoed as request values. */
+    private static Boolean isServerOwnedResponseField(String fieldName){
+        if(String.isBlank(fieldName)) return true;
+        String normalized = fieldName.toLowerCase();
+        return normalized == 'accountid' ||
+            normalized == 'salesforceaccountid' ||
+            normalized == 'leadid' ||
+            normalized == 'stage' ||
+            normalized == 'freesensorofferstatus' ||
+            normalized == 'reissued' ||
+            normalized == 'ecard' ||
+            normalized == 'rxr' ||
+            normalized == 'account' ||
+            normalized == 'statuscode' ||
+            normalized == 'statusmessage' ||
+            normalized == 'exceptionmessage';
+    }
+
+    /** Adds one non-null, non-blank value to a website response map. */
+    private static void putIfResponseValue(
+        Map<String, Object> body,
+        String fieldName,
+        Object fieldValue
+    ){
+        if(body == null || String.isBlank(fieldName) || fieldValue == null) return;
+        if(fieldValue instanceof String && String.isBlank((String)fieldValue)) return;
+        body.put(fieldName, fieldValue);
+    }
+
+    /** Writes one non-null, non-blank website response property. */
+    private static void writeWebsiteResponseField(
+        JSONGenerator generator,
+        Map<String, Object> body,
+        String fieldName
+    ){
+        Object fieldValue = body.containsKey(fieldName) ? body.get(fieldName) : null;
+        if(fieldValue == null || (fieldValue instanceof String && String.isBlank((String)fieldValue))) return;
+        generator.writeObjectField(fieldName, fieldValue);
+    }
+
+    /** Deserializes one UFP request and routes it to the applicable form screen. */
+    @TestVisible
+    private static ADC_DTP_DTO_Base.ResponseAccountLookup processRequest(){
+        websiteResponseScreen = null;
+        websiteResponseAccount = null;
+        websiteResponseMinimal = false;
+        websiteResponsePayload = null;
+
+        ADC_DTP_DTO_Base.ResponseAccountLookup response =
+            new ADC_DTP_DTO_Base.ResponseAccountLookup();
+
+        try{
+            if(RestContext.request == null || RestContext.request.requestBody == null){
+                return fail(response, STATUS_UPDATE_ERROR, 'Request body is required', null);
+            }
+
+            String requestBody = RestContext.request.requestBody.toString();
+            ADC_DTP_AccountDTO_Base.AccountWrapper dto =
+                (ADC_DTP_AccountDTO_Base.AccountWrapper)JSON.deserialize(
+                    requestBody,
+                    ADC_DTP_AccountDTO_Base.AccountWrapper.class
+                );
+            if(dto == null){
+                return fail(response, STATUS_UPDATE_ERROR, 'Request body is required', null);
+            }
+            Map<String, Object> payload =
+                (Map<String, Object>)JSON.deserializeUntyped(requestBody);
+            websiteResponsePayload = new Map<String, Object>(payload);
+            applyPayloadAliases(dto, payload);
+            Boolean isScreen2Request = hasScreen2Fields(payload);
+            Boolean isScreen3Request = hasScreen3Fields(payload);
+
+            // Screen 3 can include the accumulated Screen 1 and Screen 2 answers.
+            // Its diabetes fields are therefore checked first so those earlier answers
+            // never reroute a valid Screen 3 submission back through Screen 2.
+            if(isScreen3Request){
+                if(String.isBlank(dto.AccountId)){
+                    return fail(response, STATUS_UPDATE_ERROR,
+                        'Screen 3 requires AccountId; leadID is not supported', null);
+                }
+                if(!String.isBlank(dto.leadID)){
+                    return fail(response, STATUS_UPDATE_ERROR,
+                        'Screen 3 requires AccountId only; do not provide leadID', null);
+                }
+                websiteResponseScreen = RESPONSE_SCREEN_3;
+                return processScreen3(dto, payload);
+            }
+
+            if(isScreen2Request && !String.isBlank(dto.AccountId) && !String.isBlank(dto.leadID)){
+                return fail(response, STATUS_UPDATE_ERROR,
+                    'Provide either AccountId or leadID, not both', null);
+            }
+
+            if(String.isBlank(dto.AccountId) && String.isBlank(dto.leadID)){
+                // Acquisition Program is shared by Screens 1 and 2.  A no-ID
+                // request containing only Screen-1 fields must remain Screen 1.
+                if(isScreen1Request(payload)){
+                    websiteResponseScreen = RESPONSE_SCREEN_1;
+                    return processScreen1(dto, payload);
+                }
+                if(isScreen2Request){
+                    return fail(response, STATUS_UPDATE_ERROR,
+                        'Screen 2 requires AccountId or leadID returned by Screen 1', null);
+                }
+                websiteResponseScreen = RESPONSE_SCREEN_1;
+                return processScreen1(dto, payload);
+            }
+            if(isScreen2Request){
+                websiteResponseScreen = RESPONSE_SCREEN_2;
+                return processScreen2(dto, payload);
+            }
+            // Screen 3 accepts an Account Id alone. All final-screen fields are optional.
+            if(!String.isBlank(dto.AccountId) && String.isBlank(dto.leadID)){
+                websiteResponseScreen = RESPONSE_SCREEN_3;
+                return processScreen3(dto, payload);
+            }
+            return fail(response, STATUS_UPDATE_ERROR,
+                'Unable to identify the form screen. Screen 3 requires AccountId only', null);
+        }catch(Exception ex){
+            ADC_Lib_DebugManager.debugException(ex);
+            return fail(response, STATUS_UPDATE_ERROR, 'Unexpected UFP processing error', ex.getMessage());
+        }
+    }
+
+    /** Validates Screen 1, persists its stage on the correct record, and returns one correlation ID. */
+    private static ADC_DTP_DTO_Base.ResponseAccountLookup processScreen1(
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload
+    ){
+        ADC_DTP_DTO_Base.ResponseAccountLookup response =
+            new ADC_DTP_DTO_Base.ResponseAccountLookup();
+        if(!requireProgressFields(dto, payload, response)) return response;
+        if(String.isBlank(dto.firstName) || String.isBlank(dto.lastName) || String.isBlank(dto.email)){
+            return fail(response, STATUS_UPDATE_ERROR,
+                'First Name, Last Name, and Email are required', null);
+        }
+
+        List<Account> accounts = [
+            SELECT Id, FirstName, MiddleName, LastName, PersonEmail, PersonMobilePhone,
+                   Gender__pc, MarketingOptIn__pc,
+                   InsuranceType__pc, InsuranceSubType__pc, AcquisitionProgram__c,
+                   CustomerType__pc, RecordTypeId, PersonMailingStreet, PersonMailingCity,
+                   PersonMailingState, PersonMailingPostalCode, PersonMailingCountry,
+                   BillingStreet, BillingCity, BillingState, BillingPostalCode, BillingCountry
+            FROM Account
+            WHERE IsPersonAccount = true
+              AND FirstName = :dto.firstName
+              AND LastName = :dto.lastName
+              AND PersonEmail = :dto.email
+            LIMIT 3
+        ];
+
+        if(accounts.size() > 1){
+            // The website requested status-only output for a Screen-1 multi-match.
+            websiteResponseMinimal = true;
+            return fail(response, STATUS_MULTI_ACCOUNT, MESSAGE_MULTIPLE_ACCOUNTS, null);
+        }
+        if(accounts.size() == 1){
+            Account accountRec = accounts[0];
+            applyAccountFields(accountRec, dto, payload);
+            if(!saveAccount(accountRec, response)) return response;
+            if(!updateMatchingEnrollmentStage(accountRec.Id, dto.Stage, response)) return response;
+            setWebsiteResponseAccount(accountRec.Id, RESPONSE_SCREEN_1);
+
+            response.SalesforceAccountID = accountRec.Id;
+            response.leadID = null;
+            response.statusCode = STATUS_SINGLE_ACCOUNT;
+            response.statusMessage = MESSAGE_SINGLE_ACCOUNT;
+            return response;
+        }
+
+        List<Lead> leads = [
+            SELECT Id, FirstName, LastName, Email, Phone, MobilePhone, Stage__c
+            FROM Lead
+            WHERE IsConverted = false
+              AND FirstName = :dto.firstName
+              AND LastName = :dto.lastName
+              AND Email = :dto.email
+            // A multi-Lead match is not an error: reuse the latest matching Lead.
+            ORDER BY LastModifiedDate DESC, Id DESC
+            LIMIT 1
+        ];
+        try{
+            Lead leadRec;
+            Boolean leadCreated = leads.isEmpty();
+            if(leadCreated){
+                leadRec = new Lead(
+                    FirstName = dto.firstName,
+                    LastName = dto.lastName,
+                    Email = dto.email,
+                    Company = dto.lastName
+                );
+                applyLeadFields(leadRec, dto, payload);
+                insert leadRec;
+            }else{
+                leadRec = leads[0];
+                applyLeadFields(leadRec, dto, payload);
+                update leadRec;
+            }
+            response.SalesforceAccountID = null;
+            response.leadID = leadRec.Id;
+            response.statusCode = STATUS_NO_ACCOUNT;
+            response.statusMessage = MESSAGE_NO_ACCOUNT;
+            return response;
+        }catch(Exception ex){
+            return fail(response, STATUS_UPDATE_ERROR, 'Unable to create or update Lead', ex.getMessage());
+        }
+    }
+
+    /** Processes Screen 2: saves Account/Lead and Enrollment progress, then evaluates eFSO only when applicable. */
+    private static ADC_DTP_DTO_Base.ResponseAccountLookup processScreen2(
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload
+    ){
+        ADC_DTP_DTO_Base.ResponseAccountLookup response =
+            new ADC_DTP_DTO_Base.ResponseAccountLookup();
+        if(!requireProgressFields(dto, payload, response)) return response;
+        try{
+            UfpTarget target = resolveScreen2Target(dto, payload, response);
+            if(target == null) return response;
+
+            // A Lead is only a Screen-1/first-Screen-2 correlation value. Once it
+            // has converted, a later retry carrying that old Lead Id must not
+            // update records, issue/reissue a card, or call TrialCard again.
+            if(target.isConvertedLeadCorrelation){
+                return respondToConvertedLeadRetry(target, response);
+            }
+
+            // The three specified website Acquisition Programs must still complete normal
+            // Account/Lead and Enrollment processing, but must not automatically
+            // evaluate eFSO, issue/reissue a voucher, call TrialCard, or use an
+            // emergency backup card. Other current and future programs continue
+            // through the unchanged eFSO path below.
+            if(isWebsite1EfsoAutomationBypassed(target.prospectiveAccount.AcquisitionProgram__c)){
+                Account savedAccount = persistScreen2Target(target, dto, payload, response);
+                if(savedAccount == null) return response;
+
+                response.SalesforceAccountID = savedAccount.Id;
+                response.leadID = null;
+                setWebsiteResponseAccount(savedAccount.Id, RESPONSE_SCREEN_2);
+                if(!updateMatchingEnrollmentStage(savedAccount.Id, dto.Stage, response)) return response;
+
+                response.eCard = null;
+                response.Reissued = null;
+                response.statusCode = target.convertToNewAccount
+                    ? STATUS_ACCOUNT_CREATED : STATUS_UPDATED;
+                response.statusMessage = target.convertToNewAccount
+                    ? MESSAGE_ACCOUNT_CREATED : MESSAGE_ACCOUNT_UPDATED;
+                return response;
+            }
+
+            // Acquisition Program and Stage are the only Screen-2 request values
+            // that block routing. Eligibility answers are deliberately not
+            // required here: Account and Enrollment data must be saved even when
+            // the applicant is ineligible for eFSO.
+            String routingError = validateScreen2RoutingRequirements(
+                target.prospectiveAccount,
+                dto,
+                payload
+            );
+            if(!String.isBlank(routingError)){
+                response.SalesforceAccountID = target.accountId;
+                response.leadID = target.leadId;
+                return fail(response, STATUS_UPDATE_ERROR, routingError, null);
+            }
+
+            // Check the existing card before eligibility. An expired fulfilled
+            // eFSO card must be reevaluated from the latest Screen-2 answers,
+            // even though the prior Account remains Enrolled and Not Redeemed.
+            CardPlan cardPlan = getExistingReissuePlan(target.accountId);
+            Boolean expiredFulfilledCard = isExpiredFulfilledEcard(cardPlan);
+
+            // This evaluator is shared with the Account Handler replacement so the
+            // in-memory preflight and the Account-trigger result cannot diverge.
+            // Passing a null prior Account for the expired-card path intentionally
+            // avoids the existing-card short-circuit and performs a fresh check.
+            ADC_DTP_UFP_EFSOEligibilityService.Result eligibility =
+                ADC_DTP_UFP_EFSOEligibilityService.evaluate(
+                    target.prospectiveAccount,
+                    expiredFulfilledCard ? null : target.priorAccount
+                );
+
+            // Reissue is automatic only for a true expired fulfilled eFSO card.
+            // The website never controls this decision with Reissued=true. A
+            // Lead correlation can never reissue a card.
+            if(cardPlan.success){
+                if(expiredFulfilledCard && eligibility.eligible &&
+                   isAccountEnrolledAndNotRedeemed(target.priorAccount) &&
+                   !target.isLeadCorrelation){
+                    cardPlan.isReissue = true;
+                }else if(expiredFulfilledCard){
+                    // An expired card that no longer qualifies must not be
+                    // returned as an active voucher and must not be reissued.
+                    cardPlan.success = false;
+                }else{
+                    cardPlan.returnExistingCard = true;
+                }
+            }
+
+            // A same-product Previous Meter/Product Interested result is a hard
+            // UFP voucher ineligibility. Do not return a valid existing card,
+            // reissue an expired card, or make any TrialCard callout. Account and
+            // Enrollment persistence continues below and returns status 226.
+            if(isTrue(eligibility.previousMeterProductConflict)){
+                cardPlan.returnExistingCard = false;
+                cardPlan.isReissue = false;
+                if(expiredFulfilledCard) cardPlan.success = false;
+            }
+
+            // A known expired fulfillment is never replaced with a new primary
+            // member. It either meets the controlled reissue conditions above or
+            // returns no voucher details to the website.
+            if(!cardPlan.success && eligibility.eligible && !expiredFulfilledCard){
+                cardPlan = createCardPlanBeforeDml(target);
+                if(!cardPlan.success){
+                    response.SalesforceAccountID = target.accountId;
+                    response.leadID = target.leadId;
+                    return fail(response, STATUS_CARD_ERROR,
+                        MESSAGE_CREATE_ERROR, cardPlan.errorMessage);
+                }
+            }
+
+            Account savedAccount = persistScreen2Target(target, dto, payload, response);
+            if(savedAccount == null) return response;
+            response.SalesforceAccountID = savedAccount.Id;
+            response.leadID = null;
+
+            setWebsiteResponseAccount(savedAccount.Id, RESPONSE_SCREEN_2);
+
+            if(!updateMatchingEnrollmentStage(savedAccount.Id, dto.Stage, response)) return response;
+
+            // A valid, unexpired fulfilled eFSO card belongs to this Account.
+            // Return its committed details after Account and Enrollment updates
+            // only when the latest UFP voucher validation remains eligible.
+            if(isTrue(cardPlan.returnExistingCard)){
+                response.eCard = toEcardResponse(cardPlan.priorFulfillment);
+                response.Reissued = 'false';
+                response.statusCode = STATUS_EFSO_CREATED;
+                response.statusMessage = MESSAGE_EFSO_CREATED;
+                return response;
+            }
+
+            // No valid existing card is available. Save an ineligible applicant
+            // without voucher information; an expired card reaches this branch
+            // unless it satisfied the controlled automatic-reissue conditions.
+            if(!eligibility.eligible){
+                response.statusCode = STATUS_NOT_ELIGIBLE;
+                response.statusMessage = MESSAGE_NOT_ELIGIBLE;
+                return response;
+            }
+
+            eCardFulfillmentRequest__c fulfillment = createFulfillment(savedAccount.Id, cardPlan, response);
+            if(fulfillment == null) return response;
+
+            // Fulfillment automation changes the Account status from Eligible and
+            // not enrolled to Enrolled and Not Redeemed. Refresh after that DML so
+            // the website receives the committed status rather than the pre-card value.
+            setWebsiteResponseAccount(savedAccount.Id, RESPONSE_SCREEN_2);
+            response.eCard = toEcardResponse(fulfillment);
+            response.Reissued = String.valueOf(isTrue(cardPlan.isReissue));
+            response.statusCode = STATUS_EFSO_CREATED;
+            response.statusMessage = MESSAGE_EFSO_CREATED;
+            return response;
+        }catch(Exception ex){
+            ADC_Lib_DebugManager.debugException(ex);
+            return fail(response, STATUS_UPDATE_ERROR, 'Exception while processing Screen 2', ex.getMessage());
+        }
+    }
+
+    /** Processes Screen 3 with required AccountId and Stage, then updates diabetes fields and Enrollment Stage. */
+    private static ADC_DTP_DTO_Base.ResponseAccountLookup processScreen3(
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload
+    ){
+        ADC_DTP_DTO_Base.ResponseAccountLookup response =
+            new ADC_DTP_DTO_Base.ResponseAccountLookup();
+        if(!requireProgressFields(dto, payload, response)) return response;
+        if(String.isBlank(dto.AccountId)){
+            return fail(response, STATUS_UPDATE_ERROR,
+                'Screen 3 requires AccountId', null);
+        }
+
+        try{
+            Id accountId = toSalesforceId(dto.AccountId);
+            if(accountId == null){
+                return fail(response, STATUS_UPDATE_ERROR, 'AccountId is invalid', null);
+            }
+            Account accountRec = loadPersonAccount(accountId, false);
+            if(accountRec == null) return fail(response, STATUS_NO_ACCOUNT, 'No Account Found', null);
+            applyAccountFields(accountRec, dto, payload);
+            if(!saveAccount(accountRec, response)) return response;
+            if(!updateMatchingEnrollmentStage(accountRec.Id, dto.Stage, response)) return response;
+
+            response.SalesforceAccountID = accountRec.Id;
+            response.leadID = null;
+            setWebsiteResponseAccount(accountRec.Id, RESPONSE_SCREEN_3);
+            response.statusCode = STATUS_UPDATED;
+            response.statusMessage = MESSAGE_ACCOUNT_UPDATED;
+            return response;
+        }catch(Exception ex){
+            return fail(response, STATUS_UPDATE_ERROR, 'Exception while processing Screen 3', ex.getMessage());
+        }
+    }
+
+    /** Resolves a direct Account continuation or a Lead-to-Account match before any DML. */
+    private static UfpTarget resolveScreen2Target(
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        if(String.isBlank(dto.AccountId) && String.isBlank(dto.leadID)){
+            fail(response, STATUS_UPDATE_ERROR, 'Screen 2 requires AccountId or leadID', null);
+            return null;
+        }
+
+        if(!String.isBlank(dto.AccountId)){
+            Id accountId = toSalesforceId(dto.AccountId);
+            if(accountId == null){
+                fail(response, STATUS_UPDATE_ERROR, 'AccountId is invalid', null);
+                return null;
+            }
+            Account priorAccount = loadPersonAccount(accountId, true);
+            if(priorAccount == null){
+                fail(response, STATUS_NO_ACCOUNT, 'No Account Found', null);
+                return null;
+            }
+            Account candidate = cloneAccount(priorAccount);
+            applyAccountFields(candidate, dto, payload);
+            return new UfpTarget(priorAccount, candidate, null, null, false);
+        }
+
+        List<Lead> leads = [
+            SELECT Id, FirstName, LastName, Email, Phone, MobilePhone, IsConverted, ConvertedAccountId
+            FROM Lead
+            WHERE Id = :dto.leadID
+            LIMIT 1
+            FOR UPDATE
+        ];
+        if(leads.isEmpty()){
+            fail(response, STATUS_NO_ACCOUNT, 'No Account Found', null);
+            return null;
+        }
+
+        Lead leadRec = leads[0];
+        if(leadRec.IsConverted){
+            Account priorAccount = loadPersonAccount(leadRec.ConvertedAccountId, true);
+            if(priorAccount == null){
+                fail(response, STATUS_NO_ACCOUNT, 'No Account Found', null);
+                return null;
+            }
+            Account candidate = cloneAccount(priorAccount);
+            applyAccountFields(candidate, dto, payload);
+            // Do not retain the converted Lead for persistence. It exists only
+            // to resolve its ConvertedAccountId for an idempotent retry response.
+            UfpTarget convertedLeadTarget =
+                new UfpTarget(priorAccount, candidate, null, null, false);
+            convertedLeadTarget.isLeadCorrelation = true;
+            convertedLeadTarget.isConvertedLeadCorrelation = true;
+            return convertedLeadTarget;
+        }
+
+        List<Account> matches = findScreen2LeadMatches(dto);
+        if(matches.size() > 1){
+            websiteResponseMinimal = true;
+            fail(response, STATUS_MULTI_ACCOUNT, MESSAGE_MULTIPLE_ACCOUNTS, null);
+            return null;
+        }
+
+        if(matches.size() == 1){
+            Account priorAccount = loadPersonAccount(matches[0].Id, true);
+            Account candidate = cloneAccount(priorAccount);
+            applyAccountFields(candidate, dto, payload);
+            UfpTarget matchedLeadTarget =
+                new UfpTarget(priorAccount, candidate, leadRec, priorAccount.Id, false);
+            matchedLeadTarget.isLeadCorrelation = true;
+            return matchedLeadTarget;
+        }
+
+        Account candidate = accountFromLead(leadRec);
+        applyAccountFields(candidate, dto, payload);
+        UfpTarget newLeadTarget = new UfpTarget(null, candidate, leadRec, null, true);
+        newLeadTarget.isLeadCorrelation = true;
+        return newLeadTarget;
+    }
+
+    /** Saves the resolved Screen-2 Account, converting a Lead only after the TrialCard preflight. */
+    private static Account persistScreen2Target(
+        UfpTarget target,
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        try{
+            Account accountRec;
+            if(target.leadRec == null){
+                accountRec = target.prospectiveAccount;
+                if(!saveAccount(accountRec, response)) return null;
+                return accountRec;
+            }
+
+            // target.leadRec was queried with IsConverted and ConvertedAccountId for routing.
+            // Update a fresh record so read-only routing fields are never included in Lead DML.
+            Lead leadToUpdate = new Lead(Id = target.leadRec.Id);
+            applyLeadFields(leadToUpdate, dto, payload);
+            Database.SaveResult leadSave = Database.update(leadToUpdate, false);
+            if(!leadSave.isSuccess()){
+                fail(response, STATUS_UPDATE_ERROR, 'Unable to update Lead', getFirstDmlError(leadSave));
+                return null;
+            }
+
+            if(target.convertIntoAccountId != null){
+                convertLeadIntoExistingAccount(target.leadRec.Id, target.convertIntoAccountId);
+                accountRec = loadPersonAccount(target.convertIntoAccountId, false);
+            }else if(target.convertToNewAccount){
+                ADC_DTP_Util_Lead.getAccount(new List<Id>{ target.leadRec.Id });
+                Lead convertedLead = [
+                    SELECT ConvertedAccountId
+                    FROM Lead
+                    WHERE Id = :target.leadRec.Id
+                    LIMIT 1
+                ];
+                accountRec = loadPersonAccount(convertedLead.ConvertedAccountId, false);
+            }else{
+                accountRec = target.priorAccount;
+            }
+
+            if(accountRec == null){
+                fail(response, STATUS_UPDATE_ERROR, 'Lead conversion did not create a Person Account', null);
+                return null;
+            }
+            target.prospectiveAccount.Id = accountRec.Id;
+            if(!saveAccount(target.prospectiveAccount, response)) return null;
+            return target.prospectiveAccount;
+        }catch(Exception ex){
+            fail(response, STATUS_UPDATE_ERROR, 'Unable to convert Lead', ex.getMessage());
+            return null;
+        }
+    }
+
+    /** Finds Lead-path Screen-2 Account candidates using DOB plus one stable corroborating identifier. */
+    private static List<Account> findScreen2LeadMatches(ADC_DTP_AccountDTO_Base.AccountWrapper dto){
+        List<Account> matches = new List<Account>();
+        if(String.isBlank(dto.firstName) || String.isBlank(dto.email)){
+            return matches;
+        }
+
+        Date requestDob = parseDate(dto.DOB);
+        String requestPhone = normalisePhone(dto.phone);
+        String requestLastName = String.isBlank(dto.lastName) ? null : dto.lastName.trim();
+        String requestZip = normalisePostalCode(dto.primaryZipPostalCode);
+        if(requestDob == null ||
+           (String.isBlank(requestLastName) && String.isBlank(requestZip) && String.isBlank(requestPhone))){
+            return matches;
+        }
+
+        String firstName = dto.firstName.trim();
+        String email = dto.email.trim();
+        List<String> fields = new List<String>{
+            'Id', 'FirstName', 'LastName', 'PersonEmail', 'PersonMobilePhone', 'PersonMailingPostalCode'
+        };
+        String birthdateField = personBirthdateFieldApiName();
+        // DOB is mandatory for this safe Lead-path match. If the Person Account
+        // schema does not expose it, do not risk matching on weaker identifiers.
+        if(String.isBlank(birthdateField)) return matches;
+        fields.add(birthdateField);
+        List<Account> candidates = Database.query(
+            'SELECT ' + String.join(fields, ', ') +
+            ' FROM Account WHERE IsPersonAccount = true' +
+            ' AND FirstName = :firstName AND PersonEmail = :email' +
+            ' AND ' + birthdateField + ' = :requestDob LIMIT 51'
+        );
+        for(Account candidate : candidates){
+            Boolean dobMatches = getPersonBirthdate(candidate) == requestDob;
+            if(!dobMatches) continue;
+            Boolean lastNameMatches = !String.isBlank(requestLastName) &&
+                !String.isBlank(candidate.LastName) &&
+                candidate.LastName.trim().equalsIgnoreCase(requestLastName);
+            Boolean zipMatches = !String.isBlank(requestZip) &&
+                requestZip == normalisePostalCode(candidate.PersonMailingPostalCode);
+            Boolean phoneMatches = !String.isBlank(requestPhone) &&
+                requestPhone == normalisePhone(candidate.PersonMobilePhone);
+            if(lastNameMatches || zipMatches || phoneMatches) matches.add(candidate);
+        }
+        return matches;
+    }
+
+    /**
+     * Bypasses only UFP automatic eFSO work for the website integration and the three agreed
+     * Acquisition Programs. It does not affect Account Handler or manual EC3 UI
+     * eligibility and eCard actions; future program values remain eFSO-enabled.
+     */
+    private static Boolean isWebsite1EfsoAutomationBypassed(String acquisitionProgram){
+        return UserInfo.getFirstName() == 'Website1' &&
+            !String.isBlank(acquisitionProgram) &&
+            UFP_EFSO_AUTOMATION_BYPASS_PROGRAMS.contains(acquisitionProgram.trim());
+    }
+
+    /**
+     * Builds and activates the eCard plan before any Account, Lead, Enrollment,
+     * Case, or fulfillment DML. This is required because a synchronous callout
+     * cannot follow DML in the same transaction.
+     */
+    private static CardPlan createCardPlanBeforeDml(UfpTarget target){
+        CardPlan plan = getExistingReissuePlan(target.accountId);
+        if(plan.success) return plan;
+
+        ADC_DTP_EcardService ecardService = new ADC_DTP_EcardService();
+        Map<String, String> trialCard =
+            ecardService.geteUFPCardInfo(EFSO_CARD_TYPE, target.prospectiveAccount);
+        if(hasUsableEcardInfo(trialCard)){
+            Map<String, String> activation = activatePrimaryCardBeforeDml(
+                ecardService,
+                trialCard.get(System.Label.MemberId)
+            );
+            if(isSuccessfulCardServiceResponse(activation)){
+                setCardPlanValues(plan, trialCard, false);
+                return plan;
+            }
+            // A provisioned member is not returned to the website unless the
+            // corresponding activation call succeeded. Continue to backup.
+            trialCard = activation;
+        }
+
+        Map<String, String> emergencyCard = ecardService.lookupUfpEmergencyEcard(EFSO_CARD_TYPE);
+        if(hasUsableEcardInfo(emergencyCard)){
+            setCardPlanValues(plan, emergencyCard, true);
+            return plan;
+        }
+
+        plan.errorMessage = getEcardServiceError(trialCard, emergencyCard);
+        return plan;
+    }
+
+    /** Finds the latest fulfilled eFSO card whose values are usable for response or reissue. */
+    private static CardPlan getExistingReissuePlan(Id accountId){
+        CardPlan plan = new CardPlan();
+        plan.success = false;
+        plan.isReissue = false;
+        plan.usedEmergencyBackup = false;
+        if(accountId == null) return plan;
+
+        List<eCardFulfillmentRequest__c> priorCards = [
+            SELECT Id, Name, MemberID__c, Group__c, BIN__c,
+                   FulfillmentType__c, IsMemberIdFromStash__c,
+                   eSavingCardType__c, SensorNDCID__c,
+                   Program_Code__c, Card_Program_Code__c,
+                   eCardType__c, Status__c, eCardIssueDate__c,
+                   eCardExpirationDate__c
+            FROM eCardFulfillmentRequest__c
+            WHERE Account__c = :accountId
+              AND eCardType__c = :EFSO_CARD_TYPE
+            ORDER BY CreatedDate DESC
+            LIMIT 1
+        ];
+        if(priorCards.isEmpty()) return plan;
+
+        eCardFulfillmentRequest__c prior = priorCards[0];
+        if(prior.Status__c != 'Fulfilled' ||
+           !hasUsableCardValues(prior.MemberID__c, prior.Group__c, prior.BIN__c)){
+            return plan;
+        }
+
+        plan.success = true;
+        plan.isReissue = false;
+        plan.priorFulfillmentId = prior.Id;
+        plan.priorFulfillmentName = prior.Name;
+        plan.priorFulfillment = prior;
+        plan.memberId = prior.MemberID__c;
+        plan.groupId = prior.Group__c;
+        plan.bin = prior.BIN__c;
+        plan.fulfillmentType = prior.FulfillmentType__c;
+        plan.memberIdFromStash = isTrue(prior.IsMemberIdFromStash__c);
+        plan.eSavingCardType = prior.eSavingCardType__c;
+        plan.sensorNdcId = prior.SensorNDCID__c;
+        plan.programCode = prior.Program_Code__c;
+        plan.cardProgramCode = prior.Card_Program_Code__c;
+        return plan;
+    }
+
+    /** Returns true only when the latest usable fulfilled eFSO fulfillment has expired. */
+    private static Boolean isExpiredFulfilledEcard(CardPlan cardPlan){
+        return cardPlan != null && cardPlan.success &&
+            cardPlan.priorFulfillment != null &&
+            cardPlan.priorFulfillment.Status__c == 'Fulfilled' &&
+            cardPlan.priorFulfillment.eCardExpirationDate__c != null &&
+            cardPlan.priorFulfillment.eCardExpirationDate__c < Date.today();
+    }
+
+    /** Confirms the Account is in the only status eligible for automatic expired-card reissue. */
+    private static Boolean isAccountEnrolledAndNotRedeemed(Account accountRec){
+        return accountRec != null &&
+            accountRec.FreeSensorOfferstatus__c == System.Label.EnrolledandNotRedeemed;
+    }
+
+    /** Returns the converted Lead's Account and current card without performing any DML or callout. */
+    private static ADC_DTP_DTO_Base.ResponseAccountLookup respondToConvertedLeadRetry(
+        UfpTarget target,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        response.SalesforceAccountID = target.accountId;
+        response.leadID = null;
+        setWebsiteResponseAccount(target.accountId, RESPONSE_SCREEN_2);
+
+        CardPlan existingPlan = getExistingReissuePlan(target.accountId);
+        if(existingPlan.success){
+            response.eCard = toEcardResponse(existingPlan.priorFulfillment);
+            response.Reissued = 'false';
+            response.statusCode = STATUS_EFSO_CREATED;
+            response.statusMessage = MESSAGE_EFSO_CREATED;
+        }else{
+            response.statusCode = STATUS_SINGLE_ACCOUNT;
+            response.statusMessage = MESSAGE_SINGLE_ACCOUNT;
+        }
+        return response;
+    }
+
+    /** Creates the UFP fulfillment record after its primary or backup card has already activated. */
+    private static eCardFulfillmentRequest__c createFulfillment(
+        Id accountId,
+        CardPlan plan,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        Savepoint savepointRef = Database.setSavepoint();
+        try{
+            eCardFulfillmentRequest__c fulfillment;
+            if(isTrue(plan.isReissue)){
+                // Reissue uses the existing fulfilled card details. It does not
+                // create a TrialCard request, consume an emergency card, or create
+                // a new Case. This mirrors the established eFSO reissue record flow.
+                fulfillment = new eCardFulfillmentRequest__c(
+                    Account__c = accountId,
+                    MemberID__c = plan.memberId,
+                    Group__c = plan.groupId,
+                    BIN__c = plan.bin,
+                    eCardType__c = EFSO_CARD_TYPE,
+                    Status__c = 'Fulfilled',
+                    FulfillmentType__c = String.isBlank(plan.fulfillmentType)
+                        ? EFSO_FULFILLMENT_TYPE : plan.fulfillmentType,
+                    eCardIssueDate__c = Date.today(),
+                    eCardExpirationDate__c = Date.today().addDays(EFSO_DURATION_DAYS),
+                    IsMemberIdFromStash__c = isTrue(plan.memberIdFromStash),
+                    IsReIssued__c = false,
+                    ParentECard__c = plan.priorFulfillmentName,
+                    ReissueCount__c = 1,
+                    eSavingCardType__c = plan.eSavingCardType,
+                    SensorNDCID__c = plan.sensorNdcId,
+                    Program_Code__c = plan.programCode,
+                    Card_Program_Code__c = plan.cardProgramCode
+                );
+            }else{
+                ADC_DTP_AccountDTO_Base.AccountWrapper ecardDto =
+                    new ADC_DTP_AccountDTO_Base.AccountWrapper();
+                ecardDto.eCardType = EFSO_CARD_TYPE;
+                ecardDto.eCardStatus = 'Fulfilled';
+                ecardDto.FulfillmentType = EFSO_FULFILLMENT_TYPE;
+                ecardDto.MemberID = plan.memberId;
+                ecardDto.GroupID = plan.groupId;
+                ecardDto.Bin = plan.bin;
+                ecardDto.IssueDate = String.valueOf(Date.today());
+                ecardDto.ExpirationDate = String.valueOf(Date.today().addDays(EFSO_DURATION_DAYS));
+                fulfillment = mapEcard(ecardDto, accountId);
+                fulfillment.IsMemberIdFromStash__c = isTrue(plan.usedEmergencyBackup);
+            }
+            Database.SaveResult fulfillmentSave = Database.insert(fulfillment, false);
+            if(!fulfillmentSave.isSuccess()){
+                Database.rollback(savepointRef);
+                fail(response, STATUS_CARD_ERROR, 'Unable to create eCard', getFirstDmlError(fulfillmentSave));
+                return null;
+            }
+
+            if(isTrue(plan.isReissue)){
+                eCardFulfillmentRequest__c prior = new eCardFulfillmentRequest__c(
+                    Id = plan.priorFulfillmentId,
+                    IsReIssued__c = true,
+                    ReissueCount__c = 1
+                );
+                Database.SaveResult reissueSave = Database.update(prior, false);
+                if(!reissueSave.isSuccess()){
+                    Database.rollback(savepointRef);
+                    fail(response, STATUS_CARD_ERROR, 'Unable to reissue eCard', getFirstDmlError(reissueSave));
+                    return null;
+                }
+
+                // A reissue uses the existing Member ID. The legacy EC3 LWC also
+                // renews that member at TrialCard; this asynchronous work is queued
+                // only after both Salesforce reissue records were saved.
+                try{
+                    syncReissuedEcardWithTrialCard(
+                        fulfillment.Id,
+                        fulfillment.MemberID__c,
+                        String.valueOf(fulfillment.eCardExpirationDate__c)
+                    );
+                }catch(Exception ex){
+                    notifyReissueTrialCardSyncFailure(
+                        fulfillment.Id,
+                        fulfillment.MemberID__c,
+                        ex.getMessage()
+                    );
+                }
+            }
+
+            if(isTrue(plan.usedEmergencyBackup)){
+                notifyEmergencyBackupEcard(accountId, fulfillment);
+            }
+
+            return fulfillment;
+        }catch(Exception ex){
+            Database.rollback(savepointRef);
+            fail(response, STATUS_CARD_ERROR, 'Unable to create eCard', ex.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Notifies operations after a backup eCard was activated and its fulfillment
+     * was saved. Notification failure is logged and never changes the successful
+     * eCard response returned to the website.
+     */
+    private static void notifyEmergencyBackupEcard(
+        Id accountId,
+        eCardFulfillmentRequest__c fulfillment
+    ){
+        try{
+            Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+            message.setToAddresses(new String[]{EMERGENCY_BACKUP_NOTIFICATION_EMAIL});
+            message.setSaveAsActivity(false);
+            message.setSubject('UFP eFSO eCard issued from emergency backup');
+            message.setPlainTextBody(
+                'An eligible Universal Form user was issued an eFSO eCard from the ' +
+                'emergency backup inventory.\n\n' +
+                'Account ID: ' + accountId + '\n' +
+                'Fulfillment ID: ' + fulfillment.Id + '\n' +
+                'Member ID: ' + fulfillment.MemberID__c + '\n' +
+                'Group Number: ' + fulfillment.Group__c + '\n' +
+                'BIN: ' + fulfillment.BIN__c + '\n' +
+                'Card Type: ' + fulfillment.eCardType__c + '\n' +
+                'Status: ' + fulfillment.Status__c
+            );
+
+            Messaging.SendEmailResult[] results = Messaging.sendEmail(
+                new Messaging.SingleEmailMessage[]{message}
+            );
+            if(results == null || results.isEmpty() || !results[0].isSuccess()){
+                System.debug(
+                    LoggingLevel.ERROR,
+                    'Emergency eCard backup notification could not be sent: ' +
+                    (results == null || results.isEmpty() ? 'No email result returned' :
+                        String.valueOf(results[0].getErrors()))
+                );
+            }
+        }catch(Exception ex){
+            ADC_Lib_DebugManager.debugException(ex);
+        }
+    }
+
+    /**
+     * Runs after a Salesforce eFSO reissue commits. It follows the legacy eFSO
+     * reissue sequence: activate the existing TrialCard member, then submit the
+     * renewed expiration date. Async execution prevents a callout-after-DML error
+     * and never changes the website response that has already been returned.
+     */
+    @future(callout=true)
+    private static void syncReissuedEcardWithTrialCard(
+        Id fulfillmentId,
+        String memberId,
+        String expirationDate
+    ){
+        try{
+            if(String.isBlank(memberId) || String.isBlank(expirationDate)){
+                throw new UfpProcessingException(
+                    'Reissue TrialCard synchronization requires member ID and expiration date'
+                );
+            }
+
+            ADC_DTP_EcardService ecardService = new ADC_DTP_EcardService();
+            Map<String, String> activation = activatePrimaryCardBeforeDml(ecardService, memberId);
+            if(!isSuccessfulCardServiceResponse(activation)){
+                throw new UfpProcessingException(
+                    activation == null ? 'Reissue TrialCard activation failed' :
+                    getEcardServiceError(activation, null)
+                );
+            }
+
+            ADC_DTP_CustomSettingSingleton settings =
+                ADC_DTP_CustomSettingSingleton.getInstance();
+            String programId = getEcardProgramId();
+            Map<String, eCardKeyValue__c> keyValues = settings.geteCardKeyValue();
+            if(String.isBlank(programId) || keyValues == null ||
+               keyValues.get(System.Label.x_tc_userid) == null){
+                throw new UfpProcessingException(
+                    'Reissue TrialCard expiration configuration is incomplete'
+                );
+            }
+            String terminateEndpoint = settings.geteCardEndpointSetting()
+                .get(ADC_DTP_WS_CommonLabel.TERMINATE_CARD_URL).URL__c + programId;
+            if(String.isBlank(terminateEndpoint)){
+                throw new UfpProcessingException(
+                    'Reissue TrialCard expiration endpoint is not configured'
+                );
+            }
+
+            // Termination uses its own TrialCard audience. Use a fresh service
+            // instance because this one already holds the activation token.
+            String token = new ADC_DTP_EcardService().getUfpTerminateToken();
+            if(String.isBlank(token)){
+                throw new UfpProcessingException(
+                    'Reissue TrialCard expiration token could not be obtained'
+                );
+            }
+
+            HttpRequest request = new HttpRequest();
+            request.setMethod(ADC_DTP_WS_CommonLabel.PUT);
+            request.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION, 'Bearer ' + token);
+            request.setHeader(System.Label.content_type, 'application/json');
+            request.setHeader(System.Label.x_tc_userid,
+                keyValues.get(System.Label.x_tc_userid).Value__c);
+            request.setEndpoint(terminateEndpoint);
+            request.setBody(JSON.serialize(new Map<String, String>{
+                'memberNumber' => memberId,
+                'terminateDate' => expirationDate
+            }));
+            request.setTimeout(20000);
+
+            HttpResponse result = new Http().send(request);
+            if(result.getStatusCode() < 200 || result.getStatusCode() >= 300){
+                throw new UfpProcessingException(
+                    'Reissue TrialCard expiration returned HTTP ' + result.getStatusCode()
+                );
+            }
+        }catch(Exception ex){
+            ADC_Lib_DebugManager.debugException(ex);
+            notifyReissueTrialCardSyncFailure(fulfillmentId, memberId, ex.getMessage());
+        }
+    }
+
+    /** Emails the configured EC3 operations recipient when asynchronous reissue synchronization fails. */
+    private static void notifyReissueTrialCardSyncFailure(
+        Id fulfillmentId,
+        String memberId,
+        String reason
+    ){
+        try{
+            String recipient = String.isBlank(System.Label.ActivateCardStatusCodeEmilsRece)
+                ? EMERGENCY_BACKUP_NOTIFICATION_EMAIL
+                : System.Label.ActivateCardStatusCodeEmilsRece;
+            Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+            message.setToAddresses(new String[]{recipient});
+            message.setSaveAsActivity(false);
+            message.setSubject('UFP eFSO reissue TrialCard synchronization failed');
+            message.setPlainTextBody(
+                'The Salesforce eFSO reissue succeeded, but TrialCard was not synchronized.\n\n' +
+                'Fulfillment ID: ' + fulfillmentId + '\n' +
+                'Member ID: ' + memberId + '\n' +
+                'Reason: ' + reason
+            );
+            Messaging.sendEmail(new Messaging.SingleEmailMessage[]{message});
+        }catch(Exception emailException){
+            ADC_Lib_DebugManager.debugException(emailException);
+        }
+    }
+
+    /** Locks the Account and updates only its latest Enrollment matching the saved Acquisition Program. */
+    private static Boolean updateMatchingEnrollmentStage(
+        Id accountId,
+        String stage,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        if(String.isBlank(stage)){
+            fail(response, STATUS_VALIDATION_ERROR, MESSAGE_STAGE_REQUIRED, null);
+            return false;
+        }
+        try{
+            Account accountRec = [
+                SELECT AcquisitionProgram__c
+                FROM Account
+                WHERE Id = :accountId
+                LIMIT 1
+                FOR UPDATE
+            ];
+            if(String.isBlank(accountRec.AcquisitionProgram__c)){
+                fail(response, STATUS_UPDATE_ERROR,
+                    'Acquisition Program is required for Enrollment Stage update', null);
+                return false;
+            }
+            List<Enrollment__c> enrollments = [
+                SELECT Id, Stage__c
+                FROM Enrollment__c
+                WHERE Account__c = :accountId
+                  AND Acquisition_Name__c = :accountRec.AcquisitionProgram__c
+                ORDER BY LastModifiedDate DESC
+                LIMIT 1
+            ];
+            if(enrollments.isEmpty()){
+                fail(response, STATUS_UPDATE_ERROR,
+                    'Enrollment not found for Acquisition Program', null);
+                return false;
+            }
+            Enrollment__c enrollment = enrollments[0];
+            enrollment.Stage__c = stage;
+            Database.SaveResult stageSave = Database.update(enrollment, false);
+            if(!stageSave.isSuccess()){
+                fail(response, STATUS_UPDATE_ERROR,
+                    'Exception while Updating Enrollment Stage', getFirstDmlError(stageSave));
+                return false;
+            }
+            // Return the saved Enrollment value, not the website's raw request value.
+            response.Stage = enrollment.Stage__c;
+            return true;
+        }catch(Exception ex){
+            fail(response, STATUS_UPDATE_ERROR,
+                'Exception while Updating Enrollment Stage', ex.getMessage());
+            return false;
+        }
+    }
+
+    /** Loads the Account fields required for mapping, eligibility, TrialCard, and Enrollment selection. */
+    private static Account loadPersonAccount(Id accountId, Boolean lockRecord){
+        if(accountId == null) return null;
+        String lockClause = lockRecord ? ' FOR UPDATE' : '';
+        String birthdateProjection = String.isBlank(personBirthdateFieldApiName())
+            ? ''
+            : ', ' + personBirthdateFieldApiName();
+        List<Account> accounts = Database.query(
+            'SELECT Id, IsPersonAccount, RecordTypeId, FirstName, MiddleName, LastName, ' +
+            'PersonEmail, PersonMobilePhone, ' + personHomePhoneFieldApiName() +
+            birthdateProjection + ', Gender__pc, ' +
+            'MarketingOptIn__pc, InsuranceType__pc, InsuranceSubType__pc, ' +
+            'OtherGovtInsuranceType__pc, InsuranceCompanyName__pc, InsulinUse__pc, ' +
+            'UFP_Insulin_Usage__pc, ' +
+            'AcquisitionProgram__c, AcquisitionDate__c, CustomerType__pc, Age__pc, ' +
+            'Product_Interested__c, Day1ProgramStatus__c, Day1ProgramConsent__pc, ' +
+            'FreeSensorOfferstatus__c, PersonMailingStreet, PersonMailingCity, ' +
+            'PersonMailingState, PersonMailingPostalCode, PersonMailingCountry, BillingStreet, ' +
+            'BillingCity, BillingState, BillingPostalCode, BillingCountry, ' +
+            'DiabetesType__pc, UFP_Diabetes_Treatment__pc, Diabetes_Management__pc, ' +
+            'SMSOptIn__pc, PreferredContactMethod__pc, RxRetrievalOptIn__pc, ' +
+            'NumberOfTests__pc, PreviousMeterCGMBrand__pc, PersonLeadSource, Account_Origin__pc, ' +
+            'EligibilitySelfCertification__c, DexcomSerialNumber__pc, TestingSupplierType__pc, ' +
+            'ReaderSerialNumber__pc, OptInVersion__pc, HomeDeliveryConsent__pc, Consent_Date__pc, ' +
+            'Delivery_Option__pc, Home_Activation_Referral__pc, Partner_Redirect__pc, ' +
+            'homeActivationStatus__c, Diabetes_Management_Insights__pc, Product_Announcements__pc, ' +
+            'Diet_Exercise_Guidance__pc, Diabetes_Confidence__pc, FreeStyle_LibreLink_app_Usage__pc, ' +
+            'FreeStyleDay1Program__pc, Day1EmailCode__pc, Day1ProgramEnrollmentSource__pc, ' +
+            'Caregiver_First_Name__c, Caregiver_Last_Name__c, Caregiver_Age_Consent__c, ' +
+            'DependentSelfCertification__c, ' +
+            'X1_Call_Request_Indicator__c, Preferred_Communication_Time__c, ' +
+            'Non_English_Language_Support_Indicator__c, Language_Requested__c, UTM_Campaign__c, ' +
+            'PGSAuthorizedInfo__pc ' +
+            'FROM Account WHERE Id = :accountId AND IsPersonAccount = true LIMIT 1' + lockClause
+        );
+        return accounts.isEmpty() ? null : accounts[0];
+    }
+
+    /** Requeries a saved Person Account for a Screen-2 or Screen-3 website response. */
+    private static void setWebsiteResponseAccount(Id accountId, String responseScreen){
+        websiteResponseScreen = responseScreen;
+        websiteResponseAccount = loadPersonAccount(accountId, false);
+    }
+
+    /** Clones an Account for mapping and callout preflight without changing the queried record. */
+    private static Account cloneAccount(Account source){
+        return (Account)source.clone(true, false, false, false);
+    }
+
+    /** Uses the Person Account Home Phone field when available, with Account.Phone only as an org-schema fallback. */
+    private static String personHomePhoneFieldApiName(){
+        return Account.SObjectType.getDescribe().fields.getMap().containsKey('PersonHomePhone')
+            ? 'PersonHomePhone'
+            : 'Phone';
+    }
+
+    /** Resolves the Person Account DOB field without adding an invalid column to a dynamic SOQL query. */
+    private static String personBirthdateFieldApiName(){
+        return Account.SObjectType.getDescribe().fields.getMap().containsKey('PersonBirthdate')
+            ? 'PersonBirthdate'
+            : null;
+    }
+
+    /** Reads DOB dynamically so Screen 1 and Screen 3 remain usable if the field is unavailable. */
+    private static Date getPersonBirthdate(Account accountRec){
+        String fieldName = personBirthdateFieldApiName();
+        if(accountRec == null || String.isBlank(fieldName)) return null;
+        Object value = accountRec.get(fieldName);
+        return value instanceof Date ? (Date)value : null;
+    }
+
+    /** Maps DOB only when the standard Person Account field exists in the running org. */
+    private static void setPersonBirthdate(Account accountRec, Date value){
+        String fieldName = personBirthdateFieldApiName();
+        if(accountRec != null && !String.isBlank(fieldName)) accountRec.put(fieldName, value);
+    }
+
+    /** Assigns a landline without hard-coding a field that may be absent from an org's Account describe. */
+    private static void setPersonHomePhone(Account accountRec, String value){
+        if(accountRec != null) accountRec.put(personHomePhoneFieldApiName(), value);
+    }
+
+    /** Creates an in-memory Person Account candidate from a Lead before it is converted. */
+    private static Account accountFromLead(Lead leadRec){
+        Account candidate = new Account();
+        candidate.FirstName = leadRec.FirstName;
+        candidate.LastName = leadRec.LastName;
+        candidate.PersonEmail = leadRec.Email;
+        candidate.PersonMobilePhone = leadRec.MobilePhone;
+        setPersonHomePhone(candidate, leadRec.Phone);
+        Id patientRecordTypeId = configuredPersonAccountRecordTypeId(false);
+        if(patientRecordTypeId != null) candidate.RecordTypeId = patientRecordTypeId;
+        candidate.CustomerType__pc = 'Patient';
+        return candidate;
+    }
+
+    /** Maps UFP values while preserving blanks except insurance and clearing caregiver context for self certification. */
+    private static void applyAccountFields(
+        Account accountRec,
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload
+    ){
+        // The form's type is a display answer only.  Person Account classification
+        // is determined from DOB below so an adult can never be routed as a Minor.
+        if(hasNonBlank(payload, 'type')) accountRec.Type = dto.type;
+        if(hasNonBlank(payload, 'firstName')) accountRec.FirstName = dto.firstName;
+        if(hasNonBlank(payload, 'middleName')) accountRec.MiddleName = dto.middleName;
+        if(hasNonBlank(payload, 'lastName')) accountRec.LastName = dto.lastName;
+        if(hasNonBlank(payload, 'email')) accountRec.PersonEmail = dto.email;
+
+        String homePhone = !String.isBlank(dto.HomePhone) ? dto.HomePhone : getString(payload, 'homePhone');
+        // UFP contract: phone is mobile; HomePhone/homePhone is the Person Account landline.
+        Boolean mobilePhoneSupplied = hasNonBlank(payload, 'phone');
+        if(mobilePhoneSupplied) accountRec.PersonMobilePhone = dto.phone;
+        if(hasNonBlank(payload, 'HomePhone') || hasNonBlank(payload, 'homePhone')) setPersonHomePhone(accountRec, homePhone);
+        if(hasNonBlank(payload, 'DOB')){
+            setPersonBirthdate(accountRec, parseDate(dto.DOB));
+            applyAgeBasedPersonClassification(accountRec);
+        }
+        if(hasNonBlank(payload, 'Gender')) accountRec.Gender__pc = dto.Gender;
+        if(hasNonBlank(payload, 'marketingOptIn')) accountRec.MarketingOptIn__pc = dto.marketingOptIn;
+        // SMS consent changes only when the website supplied a usable mobile number.
+        if(mobilePhoneSupplied && hasNonBlank(payload, 'SMSOptIn')) accountRec.SMSOptIn__pc = dto.SMSOptIn;
+        if(hasNonBlank(payload, 'PreferredContactMethod')) accountRec.PreferredContactMethod__pc = dto.PreferredContactMethod;
+        if(hasNonBlank(payload, 'RxRetrievalOptIn')) accountRec.RxRetrievalOptIn__pc = dto.RxRetrievalOptIn;
+        if(hasNonBlank(payload, 'NumberOfTests')) accountRec.NumberOfTests__pc = dto.NumberOfTests;
+        if(hasNonBlank(payload, 'PreviousMeter')) accountRec.PreviousMeterCGMBrand__pc = dto.PreviousMeter;
+
+        if(hasNonBlank(payload, 'primaryStreet') || hasNonBlank(payload, 'primaryStreet1')){
+            String street = joinStreet(dto.primaryStreet, dto.primaryStreet1);
+            accountRec.PersonMailingStreet = street;
+            accountRec.BillingStreet = street;
+        }
+        if(hasNonBlank(payload, 'primaryCity')){
+            accountRec.PersonMailingCity = dto.primaryCity;
+            accountRec.BillingCity = dto.primaryCity;
+        }
+        if(hasNonBlank(payload, 'primaryStateProvince')){
+            accountRec.PersonMailingState = dto.primaryStateProvince;
+            accountRec.BillingState = dto.primaryStateProvince;
+        }
+        if(hasNonBlank(payload, 'primaryZipPostalCode')){
+            accountRec.PersonMailingPostalCode = dto.primaryZipPostalCode;
+            accountRec.BillingPostalCode = dto.primaryZipPostalCode;
+        }
+        if(hasNonBlank(payload, 'primaryCountry')){
+            accountRec.PersonMailingCountry = dto.primaryCountry;
+            accountRec.BillingCountry = dto.primaryCountry;
+        }
+        // Legacy website-created eFSO Accounts commonly have no street or city.
+        if(String.isBlank(accountRec.PersonMailingCountry) &&
+           (!String.isBlank(accountRec.PersonMailingState) ||
+            !String.isBlank(accountRec.PersonMailingPostalCode))){
+            accountRec.PersonMailingCountry = 'USA';
+            accountRec.BillingCountry = 'USA';
+        }
+
+        // Insurance is the explicit exception: a supplied blank clears the saved value.
+        if(has(payload, 'insuranceType')){
+            accountRec.InsuranceType__pc = dto.insuranceType;
+        }
+        if(has(payload, 'InsurancesubType')){
+            accountRec.InsuranceSubType__pc = dto.InsurancesubType;
+        }
+        if(hasNonBlank(payload, 'OtherGovtInsuranceName')) accountRec.OtherGovtInsuranceType__pc = dto.OtherGovtInsuranceName;
+        if(hasNonBlank(payload, 'InsuranceCompanyName')) accountRec.InsuranceCompanyName__pc = dto.InsuranceCompanyName;
+        if(hasNonBlank(payload, 'InsulinUse')) accountRec.InsulinUse__pc = dto.InsulinUse;
+        // Map the UFP checkbox only when the website explicitly sends it; false is a valid update.
+        if(hasNonBlank(payload, 'ufpInsulinUsage')) accountRec.ufp_insulin_usage__pc = dto.ufpInsulinUsage;
+        if(hasNonBlank(payload, 'LeadSource')) accountRec.PersonLeadSource = dto.LeadSource;
+        if(hasNonBlank(payload, 'AccountOrigin')) accountRec.Account_Origin__pc = dto.AccountOrigin;
+        if(hasNonBlank(payload, 'AcquisitionProgram')) accountRec.AcquisitionProgram__c = dto.AcquisitionProgram;
+        if(hasNonBlank(payload, 'AcquisitionDate')) accountRec.AcquisitionDate__c = parseDate(dto.AcquisitionDate);
+        Boolean selfCertificationSupplied =
+            hasNonBlank(payload, 'EligiblitySelfCertification') ||
+            hasNonBlank(payload, 'EligibilitySelfCertification');
+        if(selfCertificationSupplied){
+            accountRec.EligibilitySelfCertification__c = dto.EligiblitySelfCertification;
+            clearCaregiverContext(accountRec);
+        }
+        if(hasNonBlank(payload, 'DexcomSerialNumber')) accountRec.DexcomSerialNumber__pc = dto.DexcomSerialNumber;
+        if(hasNonBlank(payload, 'TestingSupplierType')) accountRec.TestingSupplierType__pc = dto.TestingSupplierType;
+        if(hasNonBlank(payload, 'readerSerialNumber')) accountRec.ReaderSerialNumber__pc = dto.readerSerialNumber;
+        if(hasNonBlank(payload, 'OptInVersion')) accountRec.OptInVersion__pc = dto.OptInVersion;
+        if(hasNonBlank(payload, 'HomeDeliveryConsent')) accountRec.HomeDeliveryConsent__pc = dto.HomeDeliveryConsent;
+        if(hasNonBlank(payload, 'ConsentDate')) accountRec.Consent_Date__pc = parseDateTime(dto.ConsentDate);
+        if(hasNonBlank(payload, 'diabetesType')) accountRec.DiabetesType__pc = dto.diabetesType;
+        if(hasNonBlank(payload, 'DiabetesTreatment')) accountRec.UFP_Diabetes_Treatment__pc = dto.DiabetesTreatment;
+        if(hasNonBlank(payload, 'deliveryOption')) accountRec.Delivery_Option__pc = dto.deliveryOption;
+        if(hasNonBlank(payload, 'homeActivationReferral')) accountRec.Home_Activation_Referral__pc = dto.homeActivationReferral;
+        if(hasNonBlank(payload, 'partnerRedirect')) accountRec.Partner_Redirect__pc = dto.partnerRedirect;
+        if(hasNonBlank(payload, 'homeActivationProgramStatus')) accountRec.homeActivationStatus__c = dto.homeActivationProgramStatus;
+        if(hasNonBlank(payload, 'DiabetesManagement')) accountRec.Diabetes_Management__pc = dto.DiabetesManagement;
+        if(hasNonBlank(payload, 'DiabetesManagementInsights')) accountRec.Diabetes_Management_Insights__pc = dto.DiabetesManagementInsights;
+        if(hasNonBlank(payload, 'ProductAnnouncements')) accountRec.Product_Announcements__pc = dto.ProductAnnouncements;
+        if(hasNonBlank(payload, 'DietExerciseGuidance')) accountRec.Diet_Exercise_Guidance__pc = dto.DietExerciseGuidance;
+        if(hasNonBlank(payload, 'DiabetesConfidence')) accountRec.Diabetes_Confidence__pc = dto.DiabetesConfidence;
+        if(hasNonBlank(payload, 'FreeStyleLibreLinkappUsage')) accountRec.FreeStyle_LibreLink_app_Usage__pc = dto.FreeStyleLibreLinkappUsage;
+        if(hasNonBlank(payload, 'FreeStyleDay1Program')) accountRec.FreeStyleDay1Program__pc = dto.FreeStyleDay1Program;
+        if(hasNonBlank(payload, 'Day1ProgramConsent')) accountRec.Day1ProgramConsent__pc = dto.Day1ProgramConsent;
+        if(hasNonBlank(payload, 'Day1EmailCode')) accountRec.Day1EmailCode__pc = dto.Day1EmailCode;
+        if(hasNonBlank(payload, 'Day1ProgramEnrollmentSource')) accountRec.Day1ProgramEnrollmentSource__pc = dto.Day1ProgramEnrollmentSource;
+        if(hasNonBlank(payload, 'ProductInterested')) accountRec.Product_Interested__c = dto.ProductInterested;
+        // A My-Self certification wins over stale or accidentally supplied caregiver data.
+        if(!selfCertificationSupplied){
+            if(hasNonBlank(payload, 'CaregiverFirstName')) accountRec.Caregiver_First_Name__c = dto.CaregiverFirstName;
+            if(hasNonBlank(payload, 'CaregiverLastName')) accountRec.Caregiver_Last_Name__c = dto.CaregiverLastName;
+            if(hasNonBlank(payload, 'CaregiverAgeConsent')){
+                accountRec.Caregiver_Age_Consent__c = normaliseCaregiverAgeConsent(dto.CaregiverAgeConsent);
+            }
+            if(hasNonBlank(payload, 'DependentSelfCertification') ||
+               hasNonBlank(payload, 'DependentEligibilitySelfCertification') ||
+               hasNonBlank(payload, 'DependentEligiblitySelfCertification')){
+                accountRec.DependentSelfCertification__c = dto.DependentSelfCertification;
+            }
+        }
+        if(hasNonBlank(payload, 'CallRequestIndicator')) accountRec.X1_Call_Request_Indicator__c = dto.CallRequestIndicator;
+        if(hasNonBlank(payload, 'PreferredCommunicationTime')) accountRec.Preferred_Communication_Time__c = dto.PreferredCommunicationTime;
+        if(hasNonBlank(payload, 'NonEnglishLanguageSupportIndicator')){
+            accountRec.Non_English_Language_Support_Indicator__c = dto.NonEnglishLanguageSupportIndicator;
+        }
+        if(hasNonBlank(payload, 'LanguageRequested')) accountRec.Language_Requested__c = dto.LanguageRequested;
+        if(hasNonBlank(payload, 'UTMCampaign')) accountRec.UTM_Campaign__c = dto.UTMCampaign;
+        if(hasNonBlank(payload, 'PGSAuthorizedInfo')) accountRec.PGSAuthorizedInfo__pc = dto.PGSAuthorizedInfo == 'Y';
+
+        // The website must never set FreeSensorOfferstatus__c. Eligibility is
+        // calculated by ADC_DTP_UFP_EFSOEligibilityService and Account automation.
+    }
+
+    /** Clears prior caregiver-only information when the website confirms a My-Self journey. */
+    private static void clearCaregiverContext(Account accountRec){
+        if(accountRec == null) return;
+        accountRec.Caregiver_First_Name__c = null;
+        accountRec.Caregiver_Last_Name__c = null;
+        accountRec.Caregiver_Age_Consent__c = null;
+        accountRec.DependentSelfCertification__c = null;
+    }
+
+    /** Applies the UFP patient/minor data and Record Type from DOB after it has been mapped. */
+    private static void applyAgeBasedPersonClassification(Account accountRec){
+        if(accountRec == null || getPersonBirthdate(accountRec) == null) return;
+
+        Boolean minor = isMinor(accountRec);
+        accountRec.Type = minor ? 'Minor' : 'Patient';
+        accountRec.CustomerType__pc = minor ? 'Minor' : 'Patient';
+        Id configuredRecordTypeId = configuredPersonAccountRecordTypeId(minor);
+        // Keep the existing valid record type if a sandbox label has not been configured.
+        // The established Account Handler will also apply these labels during Account DML.
+        if(configuredRecordTypeId != null) accountRec.RecordTypeId = configuredRecordTypeId;
+    }
+
+    /** Reads the existing Patient/Minor Person Account Record Type Id custom labels used by Account Handler. */
+    private static Id configuredPersonAccountRecordTypeId(Boolean minor){
+        String configuredId = minor
+            ? System.Label.Person_Account_for_Minor_RecordTypeId
+            : System.Label.Person_Account_for_Patient_RecordTypeId;
+        return toSalesforceId(configuredId);
+    }
+
+    /** Validates only mandatory Screen-2 routing values; eligibility answers are evaluated after persistence. */
+    private static String validateScreen2RoutingRequirements(
+        Account prospectiveAccount,
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload
+    ){
+        if(!has(payload, 'AcquisitionProgram') || String.isBlank(dto.AcquisitionProgram) ||
+           String.isBlank(prospectiveAccount.AcquisitionProgram__c)){
+            return 'Acquisition Program is required';
+        }
+        return null;
+    }
+
+    /** Uses the UFP age rule only: under 18 requires the caregiver path. */
+    private static Boolean isMinor(Account prospectiveAccount){
+        return prospectiveAccount != null &&
+            getPersonBirthdate(prospectiveAccount) != null &&
+            getPersonBirthdate(prospectiveAccount) > Date.today().addYears(-18);
+    }
+
+    /** Maps supplied Lead fields and merges each submitted UFP stage into Lead.Stage__c. */
+    private static void applyLeadFields(
+        Lead leadRec,
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload
+    ){
+        if(has(payload, 'firstName')) leadRec.FirstName = dto.firstName;
+        if(has(payload, 'lastName')) leadRec.LastName = dto.lastName;
+        if(has(payload, 'email')) leadRec.Email = dto.email;
+        if(has(payload, 'Stage') && !String.isBlank(dto.Stage)){
+            leadRec.Stage__c = mergeLeadStageValues(leadRec.Stage__c, dto.Stage);
+        }
+        String phoneType = getString(payload, 'phoneType');
+        Boolean isLandline = !String.isBlank(phoneType) &&
+            (phoneType.toLowerCase() == 'landline' || phoneType.toLowerCase() == 'home');
+        if(has(payload, 'phone')){
+            if(isLandline) leadRec.Phone = dto.phone;
+            else leadRec.MobilePhone = dto.phone;
+        }
+        if(has(payload, 'HomePhone') || has(payload, 'homePhone')){
+            leadRec.Phone = !String.isBlank(dto.HomePhone) ? dto.HomePhone : getString(payload, 'homePhone');
+        }
+        if(has(payload, 'primaryStreet') || has(payload, 'primaryStreet1')) leadRec.Street = joinStreet(dto.primaryStreet, dto.primaryStreet1);
+        if(has(payload, 'primaryCity')) leadRec.City = dto.primaryCity;
+        if(has(payload, 'primaryStateProvince')) leadRec.State = dto.primaryStateProvince;
+        if(has(payload, 'primaryZipPostalCode')) leadRec.PostalCode = dto.primaryZipPostalCode;
+        if(has(payload, 'primaryCountry')) leadRec.Country = dto.primaryCountry;
+    }
+
+    /** Adds nonblank stage values once while preserving the Lead multi-select-picklist format. */
+    private static String mergeLeadStageValues(String currentValues, String incomingValues){
+        List<String> mergedValues = new List<String>();
+        Set<String> normalizedValues = new Set<String>();
+        for(String value : String.isBlank(currentValues) ? new List<String>() : currentValues.split(';')){
+            addLeadStageValue(value, mergedValues, normalizedValues);
+        }
+        for(String value : String.isBlank(incomingValues) ? new List<String>() : incomingValues.split(';')){
+            addLeadStageValue(value, mergedValues, normalizedValues);
+        }
+        return String.join(mergedValues, ';');
+    }
+
+    /** Adds one distinct stage token without changing the casing of its first stored value. */
+    private static void addLeadStageValue(
+        String value,
+        List<String> mergedValues,
+        Set<String> normalizedValues
+    ){
+        String trimmedValue = value == null ? null : value.trim();
+        if(String.isBlank(trimmedValue)) return;
+        String normalizedValue = trimmedValue.toLowerCase();
+        if(normalizedValues.contains(normalizedValue)) return;
+        normalizedValues.add(normalizedValue);
+        mergedValues.add(trimmedValue);
+    }
+
+    /** Uses duplicate-rule-save behavior used by the existing website API. */
+    private static Boolean saveAccount(
+        Account accountRec,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        if(accountRec == null || accountRec.Id == null){
+            fail(response, STATUS_UPDATE_ERROR, 'AccountId is required for update', null);
+            return false;
+        }
+        Database.DMLOptions options = new Database.DMLOptions();
+        options.DuplicateRuleHeader.AllowSave = true;
+        Database.SaveResult result = Database.update(toWritableAccount(accountRec), options);
+        if(result.isSuccess()) return true;
+        fail(response, STATUS_UPDATE_ERROR, 'Exception while Updating Account', getFirstDmlError(result));
+        return false;
+    }
+
+    /** Removes queried read-only fields, such as IsPersonAccount, before Account DML. */
+    private static Account toWritableAccount(Account source){
+        Account writableAccount = new Account(Id = source.Id);
+        Map<String, Schema.SObjectField> accountFields =
+            Schema.SObjectType.Account.fields.getMap();
+        for(String fieldName : source.getPopulatedFieldsAsMap().keySet()){
+            if(fieldName == 'Id') continue;
+            Schema.SObjectField fieldToken = accountFields.get(fieldName);
+            if(fieldToken != null && fieldToken.getDescribe().isUpdateable()){
+                writableAccount.put(fieldName, source.get(fieldName));
+            }
+        }
+        return writableAccount;
+    }
+
+    /** Converts a Lead into the uniquely matched Person Account. */
+    private static void convertLeadIntoExistingAccount(Id leadId, Id accountId){
+        LeadStatus convertedStatus = [
+            SELECT MasterLabel
+            FROM LeadStatus
+            WHERE IsConverted = true
+            LIMIT 1
+        ];
+        Database.LeadConvert conversion = new Database.LeadConvert();
+        conversion.setLeadId(leadId);
+        conversion.setAccountId(accountId);
+        conversion.setConvertedStatus(convertedStatus.MasterLabel);
+        conversion.setDoNotCreateOpportunity(true);
+        Database.LeadConvertResult result = Database.convertLead(conversion);
+        if(!result.isSuccess()) throw new UfpProcessingException('Lead conversion failed');
+    }
+
+    /** Builds the fulfillment record using the established Case and eCard object pattern. */
+    @TestVisible
+    private static eCardFulfillmentRequest__c mapEcard(
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Id accountId
+    ){
+        // The existing mapper has no eFSO-specific caller mapping; preserving a
+        // null caller maintains the existing Case utility behavior for this type.
+        Id caseId = ADC_DTP_Util_Common.createCaseForRequest(
+            System.Label.Feature_Request,
+            accountId,
+            null
+        );
+        return new eCardFulfillmentRequest__c(
+            Case__c = caseId,
+            Account__c = accountId,
+            MemberID__c = dto.MemberID,
+            Group__c = dto.GroupID,
+            BIN__c = dto.Bin,
+            eCardType__c = dto.eCardType,
+            Status__c = dto.eCardStatus,
+            FulfillmentType__c = dto.FulfillmentType,
+            eCardIssueDate__c = Date.valueOf(dto.IssueDate),
+            eCardExpirationDate__c = Date.valueOf(dto.ExpirationDate)
+        );
+    }
+
+    /** Converts a fulfillment request into the exact eCard payload returned to the website. */
+    @TestVisible
+    private static ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo toEcardResponse(
+        eCardFulfillmentRequest__c fulfillment
+    ){
+        ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo response =
+            new ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo();
+        response.status = fulfillment.Status__c;
+        response.cardType = fulfillment.eCardType__c;
+        response.issueDate = String.valueOf(fulfillment.eCardIssueDate__c);
+        response.expirationDate = String.valueOf(fulfillment.eCardExpirationDate__c);
+        response.memberId = fulfillment.MemberID__c;
+        response.groupId = fulfillment.Group__c;
+        response.binNumber = fulfillment.BIN__c;
+        return response;
+    }
+
+    /**
+     * Activates a newly provisioned primary eFSO card before all UFP DML. A
+     * failure is returned to the caller so it can reserve and activate an
+     * emergency card in the same website request.
+     */
+    private static Map<String, String> activatePrimaryCardBeforeDml(
+        ADC_DTP_EcardService ecardService,
+        String memberId
+    ){
+        try{
+            if(String.isBlank(memberId)){
+                return failedCardServiceResponse('TrialCard did not return a member number');
+            }
+            ADC_DTP_CustomSettingSingleton settingSingleton =
+                ADC_DTP_CustomSettingSingleton.getInstance();
+            String programId = getEcardProgramId();
+            if(String.isBlank(programId)){
+                return failedCardServiceResponse('TrialCard program is not configured for ' + EFSO_CARD_TYPE);
+            }
+            Map<String, eCardKeyValue__c> keyValues = settingSingleton.geteCardKeyValue();
+            String endpoint = settingSingleton.geteCardEndpointSetting()
+                .get(ADC_DTP_WS_CommonLabel.ACTIVATE_CARD_URL).URL__c + programId;
+
+            if(keyValues == null || keyValues.get(System.Label.x_tc_userid) == null ||
+               String.isBlank(endpoint)){
+                return failedCardServiceResponse('TrialCard activation configuration is incomplete');
+            }
+
+            // UFP uses the no-DML token path so a primary card failure can
+            // still fall back to an emergency-card callout in this request.
+            String token = ecardService.getUfpToken(EFSO_CARD_TYPE);
+            if(String.isBlank(token)){
+                return failedCardServiceResponse('TrialCard activation token could not be obtained');
+            }
+
+            HttpRequest request = new HttpRequest();
+            request.setMethod(ADC_DTP_WS_CommonLabel.POST);
+            request.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION,
+                'Bearer ' + token);
+            request.setHeader(System.Label.content_type, 'application/json');
+            request.setHeader(System.Label.x_tc_userid,
+                keyValues.get(System.Label.x_tc_userid).Value__c);
+            request.setEndpoint(endpoint);
+            request.setBody('{"memberNumber": "' + memberId + '"}');
+            request.setTimeout(20000);
+
+            HttpResponse result = new Http().send(request);
+            if(result.getStatusCode() < 200 || result.getStatusCode() >= 300){
+                return failedCardServiceResponse(
+                    'TrialCard activation returned HTTP ' + result.getStatusCode()
+                );
+            }
+            return successfulCardServiceResponse();
+        }catch(Exception ex){
+            return failedCardServiceResponse(ex.getMessage());
+        }
+    }
+
+    /** Looks up the configured eFSO TrialCard program instead of hard-coding an id. */
+    private static String getEcardProgramId(){
+        Map<String, eCardProgramSetting__c> programs =
+            ADC_DTP_CustomSettingSingleton.getInstance().geteCardProgram();
+        if(programs == null) return null;
+        for(eCardProgramSetting__c programRec : programs.values()){
+            if(programRec.CardType__c == EFSO_CARD_TYPE){
+                return programRec.ProgramId__c;
+            }
+        }
+        return null;
+    }
+
+    /** Identifies a no-correlation Screen 1 request even though Acquisition Program is shared with Screen 2. */
+    private static Boolean isScreen1Request(Map<String, Object> payload){
+        return !hasScreen2OnlyFields(payload);
+    }
+
+    /** Detects fields that can only belong to Screen 2 and therefore require a Screen-1 correlation ID. */
+    private static Boolean hasScreen2OnlyFields(Map<String, Object> payload){
+        for(String fieldName : new List<String>{
+            'type', 'DOB', 'Gender', 'phone', 'HomePhone', 'homePhone', 'phoneType',
+            'primaryStreet', 'primaryStreet1', 'primaryCity', 'primaryStateProvince',
+            'primaryZipPostalCode', 'primaryCountry', 'insuranceType', 'InsurancesubType',
+            'InsuranceCompanyName', 'OtherGovtInsuranceName', 'InsulinUse', 'ufpInsulinUsage', 'PreviousMeter',
+            'ProductInterested', 'CaregiverFirstName', 'CaregiverLastName',
+            'CaregiverAgeConsent', 'DependentSelfCertification',
+            'DependentEligibilitySelfCertification', 'DependentEligiblitySelfCertification',
+            'EligiblitySelfCertification', 'EligibilitySelfCertification',
+            'PreferredContactMethod', 'SMSOptIn', 'CallRequestIndicator',
+            'PreferredCommunicationTime', 'NonEnglishLanguageSupportIndicator', 'LanguageRequested',
+            'UTMCampaign', 'FreeStyleDay1Program', 'Day1EmailCode',
+            'Day1ProgramEnrollmentSource'
+        }){
+            if(has(payload, fieldName)) return true;
+        }
+        return false;
+    }
+
+    /** Determines Screen 2 from eligibility/profile fields; Stage alone never routes a request. */
+    private static Boolean hasScreen2Fields(Map<String, Object> payload){
+        for(String fieldName : new List<String>{
+            'type', 'DOB', 'Gender', 'phone', 'HomePhone', 'homePhone', 'phoneType',
+            'primaryStreet', 'primaryStreet1', 'primaryCity', 'primaryStateProvince',
+            'primaryZipPostalCode', 'primaryCountry', 'insuranceType', 'InsurancesubType',
+            'InsuranceCompanyName', 'OtherGovtInsuranceName', 'InsulinUse', 'ufpInsulinUsage', 'PreviousMeter',
+            'ProductInterested', 'AcquisitionProgram', 'CaregiverFirstName', 'CaregiverLastName',
+            'CaregiverAgeConsent', 'DependentSelfCertification',
+            'DependentEligibilitySelfCertification', 'DependentEligiblitySelfCertification',
+            'EligiblitySelfCertification', 'EligibilitySelfCertification',
+            'OptInVersion', 'PreferredContactMethod', 'SMSOptIn', 'CallRequestIndicator',
+            'PreferredCommunicationTime', 'NonEnglishLanguageSupportIndicator', 'LanguageRequested',
+            'UTMCampaign', 'FreeStyleDay1Program', 'Day1ProgramConsent',
+            'Day1EmailCode', 'Day1ProgramEnrollmentSource'
+        }){
+            if(has(payload, fieldName)) return true;
+        }
+        return false;
+    }
+
+    /** Identifies Screen 3 from its diabetes answers, even when earlier-screen fields are repeated. */
+    private static Boolean hasScreen3Fields(Map<String, Object> payload){
+        return has(payload, 'diabetesType') ||
+            has(payload, 'DiabetesTreatment') ||
+            has(payload, 'DiabetesManagement');
+    }
+
+    /** Copies TrialCard/emergency values into a card plan after validating all return fields. */
+    private static void setCardPlanValues(
+        CardPlan plan,
+        Map<String, String> info,
+        Boolean fromEmergencyBackup
+    ){
+        plan.success = true;
+        plan.isReissue = false;
+        plan.usedEmergencyBackup = fromEmergencyBackup;
+        plan.memberId = info.get(System.Label.MemberId);
+        plan.groupId = info.get(System.Label.GroupNumber);
+        plan.bin = info.get(System.Label.BIN);
+    }
+
+    /** Validates the three values the website needs before a fulfillment is created. */
+    private static Boolean hasUsableEcardInfo(Map<String, String> info){
+        return info != null && hasUsableCardValues(
+            info.get(System.Label.MemberId),
+            info.get(System.Label.GroupNumber),
+            info.get(System.Label.BIN)
+        );
+    }
+
+    /** Indicates whether a TrialCard activation call completed successfully. */
+    private static Boolean isSuccessfulCardServiceResponse(Map<String, String> response){
+        return response != null && response.get(System.Label.Exception) == System.Label.None;
+    }
+
+    /** Uses the same map contract as ADC_DTP_EcardService for a successful activation. */
+    private static Map<String, String> successfulCardServiceResponse(){
+        Map<String, String> response = new Map<String, String>();
+        response.put(System.Label.Exception, System.Label.None);
+        return response;
+    }
+
+    /** Uses the existing eCard exception key so the website receives one safe error path. */
+    private static Map<String, String> failedCardServiceResponse(String reason){
+        Map<String, String> response = new Map<String, String>();
+        response.put(System.Label.Exception,
+            String.isBlank(reason) ? System.Label.Exception : reason);
+        return response;
+    }
+
+    /** Validates fulfillment values and excludes legacy TrialCard failure sentinels. */
+    private static Boolean hasUsableCardValues(String memberId, String groupId, String bin){
+        return !String.isBlank(memberId) && memberId != '1' && memberId != '2' &&
+            memberId != System.Label.None && !String.isBlank(groupId) &&
+            groupId != System.Label.None && !String.isBlank(bin) && bin != System.Label.None;
+    }
+
+    /** Returns a usable external-service error without exposing response structures to callers. */
+    private static String getEcardServiceError(
+        Map<String, String> trialCard,
+        Map<String, String> emergencyCard
+    ){
+        if(emergencyCard != null && !String.isBlank(emergencyCard.get(System.Label.Exception)) &&
+           emergencyCard.get(System.Label.Exception) != System.Label.None){
+            return emergencyCard.get(System.Label.Exception);
+        }
+        if(trialCard != null && !String.isBlank(trialCard.get(System.Label.Exception)) &&
+           trialCard.get(System.Label.Exception) != System.Label.None){
+            return trialCard.get(System.Label.Exception);
+        }
+        return 'TrialCard and emergency backup did not return a usable eCard';
+    }
+
+    /** Enforces the mandatory Stage and Acquisition Program contract before any screen changes business records. */
+    private static Boolean requireProgressFields(
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload,
+        ADC_DTP_DTO_Base.ResponseAccountLookup response
+    ){
+        if(dto == null || String.isBlank(dto.Stage)){
+            return failMissingProgressField(response, MESSAGE_STAGE_REQUIRED);
+        }
+        if(!has(payload, 'AcquisitionProgram') || String.isBlank(dto.AcquisitionProgram)){
+            return failMissingProgressField(response, MESSAGE_ACQUISITION_PROGRAM_REQUIRED);
+        }
+        return true;
+    }
+
+    /** Returns the compact generic validation response without querying or changing Salesforce records. */
+    private static Boolean failMissingProgressField(
+        ADC_DTP_DTO_Base.ResponseAccountLookup response,
+        String message
+    ){
+        // A missing mandatory interface value has no meaningful screen payload to return.
+        websiteResponseMinimal = true;
+        fail(response, STATUS_VALIDATION_ERROR, message, null);
+        return false;
+    }
+
+    /** Provides one consistent response error path. */
+    private static ADC_DTP_DTO_Base.ResponseAccountLookup fail(
+        ADC_DTP_DTO_Base.ResponseAccountLookup response,
+        String statusCode,
+        String statusMessage,
+        String exceptionMessage
+    ){
+        response.statusCode = statusCode;
+        response.statusMessage = getContractStatusMessage(statusCode, statusMessage);
+        response.exceptionMessage = exceptionMessage;
+        return response;
+    }
+
+    /** Enforces the user-story message for public error and lookup status codes. */
+    private static String getContractStatusMessage(String statusCode, String fallbackMessage){
+        if(statusCode == STATUS_SINGLE_ACCOUNT) return MESSAGE_SINGLE_ACCOUNT;
+        if(statusCode == STATUS_MULTI_ACCOUNT) return MESSAGE_MULTIPLE_ACCOUNTS;
+        if(statusCode == STATUS_NO_ACCOUNT) return MESSAGE_NO_ACCOUNT;
+        if(statusCode == STATUS_ACCOUNT_CREATED) return MESSAGE_ACCOUNT_CREATED;
+        if(statusCode == STATUS_EFSO_CREATED) return MESSAGE_EFSO_CREATED;
+        if(statusCode == STATUS_NOT_ELIGIBLE) return MESSAGE_NOT_ELIGIBLE;
+        if(statusCode == STATUS_CARD_ERROR) return MESSAGE_CREATE_ERROR;
+        if(statusCode == STATUS_UPDATE_ERROR) return MESSAGE_UPDATE_ERROR;
+        return fallbackMessage;
+    }
+
+    /** Extracts the first DML message for a safe website-facing error. */
+    private static String getFirstDmlError(Database.SaveResult result){
+        return result == null || result.getErrors().isEmpty()
+            ? 'Unknown DML error'
+            : result.getErrors()[0].getMessage();
+    }
+
+    /** Returns true when JSON explicitly contains a field, including an intentional null value. */
+    private static Boolean has(Map<String, Object> payload, String fieldName){
+        if(payload == null) return false;
+        for(String key : payload.keySet()){
+            if(key.equalsIgnoreCase(fieldName)) return true;
+        }
+        return false;
+    }
+
+    /** Returns true only when the website supplied a usable nonblank field value. */
+    private static Boolean hasNonBlank(Map<String, Object> payload, String fieldName){
+        return has(payload, fieldName) && !String.isBlank(getString(payload, fieldName));
+    }
+
+    /** Safely reads an optional Boolean without dereferencing a null value. */
+    private static Boolean isTrue(Boolean value){
+        return value != null && value;
+    }
+
+    /** Reads an optional string directly from untyped JSON for aliases not present in the legacy DTO. */
+    private static String getString(Map<String, Object> payload, String fieldName){
+        if(payload == null) return null;
+        for(String key : payload.keySet()){
+            if(key.equalsIgnoreCase(fieldName)){
+                return payload.get(key) == null ? null : String.valueOf(payload.get(key));
+            }
+        }
+        return null;
+    }
+
+    /** Accepts website casing aliases while retaining the existing DTO field names internally. */
+    private static void applyPayloadAliases(
+        ADC_DTP_AccountDTO_Base.AccountWrapper dto,
+        Map<String, Object> payload
+    ){
+        if(String.isBlank(dto.AccountId)) dto.AccountId = getString(payload, 'AccountId');
+        // The UFP website stores the response correlation id as SalesforceAccountID.
+        // Accept it on the next screen as the same AccountId input alias.
+        if(String.isBlank(dto.AccountId)){
+            dto.AccountId = getString(payload, 'SalesforceAccountID');
+        }
+        if(String.isBlank(dto.leadID)) dto.leadID = getString(payload, 'leadID');
+        if(String.isBlank(dto.Stage)) dto.Stage = getString(payload, 'Stage');
+        if(String.isBlank(dto.InsurancesubType)){
+            dto.InsurancesubType = getString(payload, 'InsurancesubType');
+        }
+        if(String.isBlank(dto.EligiblitySelfCertification)){
+            dto.EligiblitySelfCertification = getString(payload, 'EligiblitySelfCertification');
+            if(String.isBlank(dto.EligiblitySelfCertification)){
+                dto.EligiblitySelfCertification = getString(payload, 'EligibilitySelfCertification');
+            }
+        }
+        if(String.isBlank(dto.DependentSelfCertification)){
+            dto.DependentSelfCertification = getString(payload, 'DependentSelfCertification');
+            if(String.isBlank(dto.DependentSelfCertification)){
+                dto.DependentSelfCertification =
+                    getString(payload, 'DependentEligibilitySelfCertification');
+            }
+            if(String.isBlank(dto.DependentSelfCertification)){
+                dto.DependentSelfCertification =
+                    getString(payload, 'DependentEligiblitySelfCertification');
+            }
+        }
+        if(String.isBlank(dto.HomePhone)) dto.HomePhone = getString(payload, 'HomePhone');
+        if(String.isBlank(dto.phoneType)) dto.phoneType = getString(payload, 'phoneType');
+        if(String.isBlank(dto.DiabetesTreatment)){
+            dto.DiabetesTreatment = getString(payload, 'DiabetesTreatment');
+        }
+    }
+
+    /** Converts website boolean caregiver consent into the EC3 Yes/No picklist values. */
+    private static String normaliseCaregiverAgeConsent(String value){
+        if(String.isBlank(value)) return value;
+        String normalised = value.trim().toLowerCase();
+        if(normalised == 'true') return 'Yes';
+        if(normalised == 'false') return 'No';
+        return value;
+    }
+
+    /** Combines the two supported website street fields without additional whitespace. */
+    private static String joinStreet(String firstLine, String secondLine){
+        if(String.isBlank(firstLine)) return secondLine;
+        if(String.isBlank(secondLine)) return firstLine;
+        return firstLine + ' ' + secondLine;
+    }
+
+    /** Parses an optional ISO date without allowing an invalid format to fail a later mapping operation. */
+    private static Date parseDate(String value){
+        if(String.isBlank(value)) return null;
+        try{
+            return Date.valueOf(value);
+        }catch(Exception ex){
+            return null;
+        }
+    }
+
+    /** Parses the existing ConsentDate format only when the website supplied a usable value. */
+    private static Datetime parseDateTime(String value){
+        if(String.isBlank(value)) return null;
+        try{
+            return Datetime.valueOf(value);
+        }catch(Exception ex){
+            return null;
+        }
+    }
+
+    /** Normalizes phone numbers before duplicate comparison. */
+    private static String normalisePhone(String value){
+        if(String.isBlank(value)) return null;
+        String digits = value.replaceAll('[^0-9]', '');
+        return digits.length() > 10 ? digits.right(10) : digits;
+    }
+
+    /** Normalizes a ZIP Code so five-digit and ZIP+4 values compare consistently. */
+    private static String normalisePostalCode(String value){
+        if(String.isBlank(value)) return null;
+        String postalCode = value.trim().toUpperCase();
+        Integer hyphenIndex = postalCode.indexOf('-');
+        return hyphenIndex > -1 ? postalCode.substring(0, hyphenIndex) : postalCode;
+    }
+
+    /** Converts a website correlation value into a Salesforce Id without throwing an unstructured error. */
+    private static Id toSalesforceId(String value){
+        if(String.isBlank(value)) return null;
+        try{
+            return Id.valueOf(value);
+        }catch(Exception ex){
+            return null;
+        }
+    }
+
+    /** Holds the Account/Lead state needed to defer all DML until after eCard preflight. */
+    private class UfpTarget {
+        public Account priorAccount;
+        public Account prospectiveAccount;
+        public Lead leadRec;
+        public Id convertIntoAccountId;
+        public Boolean convertToNewAccount;
+        public Id accountId;
+        public Id leadId;
+        public Boolean isLeadCorrelation;
+        public Boolean isConvertedLeadCorrelation;
+
+        public UfpTarget(
+            Account prior,
+            Account prospective,
+            Lead lead,
+            Id existingAccountId,
+            Boolean createNewAccount
+        ){
+            priorAccount = prior;
+            prospectiveAccount = prospective;
+            leadRec = lead;
+            convertIntoAccountId = existingAccountId;
+            convertToNewAccount = createNewAccount;
+            accountId = prior == null ? null : prior.Id;
+            leadId = lead == null ? null : lead.Id;
+            isLeadCorrelation = false;
+            isConvertedLeadCorrelation = false;
+        }
+    }
+
+    /** Holds one reissue, TrialCard, or emergency-backup fulfillment plan. */
+    private class CardPlan {
+        public Boolean success;
+        public Boolean isReissue;
+        public Boolean returnExistingCard;
+        public Boolean usedEmergencyBackup;
+        public Id priorFulfillmentId;
+        public String priorFulfillmentName;
+        public eCardFulfillmentRequest__c priorFulfillment;
+        public String memberId;
+        public String groupId;
+        public String bin;
+        public String fulfillmentType;
+        public Boolean memberIdFromStash;
+        public String eSavingCardType;
+        public String sensorNdcId;
+        public String programCode;
+        public String cardProgramCode;
+        public String errorMessage;
+    }
+
+    /** Signals controlled conversion failures without leaking an unstructured exception response. */
+    private class UfpProcessingException extends Exception {}
+}
