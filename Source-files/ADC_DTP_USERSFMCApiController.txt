@@ -1,0 +1,193 @@
+public class ADC_DTP_USERSFMCApiController {
+   
+    @future(callout=true)
+    public static void sendSMSOptinDetails(List<Id> AccountIdList){
+        //get account's phone + personContactID
+        //Added AcquisitionProgram to SOQL and new flag by Erich on 4/21/2023 as part of eRx2.0 changes
+        List<Account> accList = [select PersonMobilePhone, PersonContactId, SMSOptIn__pc, AcquisitionProgram__c from Account where id IN :AccountIdList];
+        //boolean eRxFlag = false;
+         
+       
+        //get token
+        String json = '{"grant_type":"client_credentials", "client_id": "0rgk8qzqjchprpmyvsawcxes", "client_secret": "qyY8hqJJr6KY4wMu1mqYEPYb", "scope": "sms_send", "account_id": "518002546"}';
+        HttpRequest req = new HttpRequest();
+        String endpoint = 'https://mcp0vmry3pl80dzlgp450h5p5dx0.auth.marketingcloudapis.com/v2/token';
+        req.setHeader('Content-Type','application/json');
+        req.setMethod('POST');
+        req.setEndpoint(endpoint);
+        req.setBody(json);
+        Http http = new Http();
+        HTTPResponse res = http.send(req);
+        JSONParser parser = System.JSON.createParser(res.getBody());
+        System.debug(res.getBody());
+        String json2;
+        System.debug('acclist ' + accList.size());
+        System.debug('accountlist ' +acclist);
+        //Prep in JSON format
+        for(Account acc : accList){
+            String mobile = acc.PersonMobilePhone;
+            Id contactId = acc.PersonContactId;
+            if(mobile.Length() == 10 || Test.isRunningTest())
+                mobile = '1' + mobile;
+            System.debug('sms_Opt_in ' +acc.SMSOptIn__pc);
+            //Added by Erich on 4/21/2023 as part of eRx2.0 changes
+          /*  if(acc.acquisitionProgram__c == 'eRx2.0' && acc.SMSOptIn__pc == 'Opt-In (Unverified)'){
+               json2 = '{"subscribers":[{"mobilenumber": "' + mobile + '","subscriberkey": "' + contactId + '"}], "shortCode" : "54273", "messageText" : "erx2.0"}';
+               eRxFlag =true;
+            }*/
+            // Screen 2 supplies the consent. Only an unverified opt-in starts
+            // Double Opt-In; a verified value is already confirmed and is not sent.
+            if(acc.SMSOptIn__pc == 'Opt-In (Unverified)')
+                json2 = '{"subscribers":[{"mobilenumber": "' + mobile + '","subscriberkey": "' + contactId + '"}], "shortCode" : "54273", "messageText" : "optin"}';
+            else if (acc.SMSOptIn__pc == 'Opt-Out')
+                json2 = '{"subscribers":[{"mobilenumber": "' + mobile + '","subscriberkey": "' + contactId + '"}], "shortCode" : "54273", "messageText" : "stagestop"}';
+            else if(json2 != null || json2 != ''){
+               
+            }        }
+       
+       
+        //send API
+        HttpRequest req2 = new HttpRequest();
+        //System.debug(parser.nextToken());
+        //System.debug(parser.getText());
+        //System.debug(parser.nextToken());
+        //System.debug(parser.getText());
+        //System.debug(parser.nextToken());
+        //System.debug(parser.getText());
+        parser.nextToken();
+        parser.nextToken();
+        parser.nextToken();
+        req2.setHeader('Authorization', 'Bearer ' + parser.getText());
+        req2.setHeader('Content-Type','application/json');
+        String endpoint2 = 'https://mcp0vmry3pl80dzlgp450h5p5dx0.rest.marketingcloudapis.com/sms/v1/queueMO';
+        req2.setMethod('POST');
+        req2.setEndpoint(endpoint2);
+        req2.setBody(json2);
+        Http http2 = new Http();
+        //Added by Erich on 4/21/2023 as part of eRx2.0 changes
+        //if(!eRxflag){
+            HTTPResponse res2 = http2.send(req2);
+            System.debug(res2.getBody());
+            if(res2.getStatus() == 'Success' || res2.getStatus() == 'success'){
+                json2 = '';
+            }
+       // }
+    }
+   
+    @AuraEnabled
+    public static void sendSMSReverification(ID accountId){
+   
+        //get account's phone + personContactID
+        Account acc = [select PersonMobilePhone, PersonContactId from Account where id = :accountId Limit 1];
+        String mobile = acc.PersonMobilePhone;
+        Id contactId = acc.PersonContactId;
+        if(mobile.Length() == 10)
+            mobile = '1' + mobile;
+       
+       
+        //get token
+        String json = '{"grant_type":"client_credentials", "client_id": "0rgk8qzqjchprpmyvsawcxes", "client_secret": "qyY8hqJJr6KY4wMu1mqYEPYb", "scope": "sms_send", "account_id" : "518002546"}';
+
+        HttpRequest req = new HttpRequest();
+        String endpoint = 'https://mcp0vmry3pl80dzlgp450h5p5dx0.auth.marketingcloudapis.com/v2/token';
+        req.setHeader('Content-Type','application/json');
+        req.setMethod('POST');
+        req.setEndpoint(endpoint);
+        req.setBody(json);
+        Http http = new Http();
+        HTTPResponse res = http.send(req);
+        JSONParser parser = System.JSON.createParser(res.getBody());
+        System.debug(res.getBody());
+       
+        //Prep in JSON format
+        String json2 = '{"subscribers":[{"mobilenumber": "' + mobile + '","subscriberkey": "' + contactId + '"}], "shortCode" : "54273", "messageText" : "optin"}';
+       
+        //send API
+        HttpRequest req2 = new HttpRequest();
+        //System.debug(parser.nextToken());
+        //System.debug(parser.getText());
+        //System.debug(parser.nextToken());
+        //System.debug(parser.getText());
+        //System.debug(parser.nextToken());
+        //System.debug(parser.getText());
+        parser.nextToken();
+        parser.nextToken();
+        parser.nextToken();
+        req2.setHeader('Authorization', 'Bearer ' + parser.getText());
+        req2.setHeader('Content-Type','application/json');
+        String endpoint2 = 'https://mcp0vmry3pl80dzlgp450h5p5dx0.rest.marketingcloudapis.com/sms/v1/queueMO';
+        req2.setMethod('POST');
+        req2.setEndpoint(endpoint2);
+        req2.setBody(json2);
+        Http http2 = new Http();
+        HTTPResponse res2 = http2.send(req2);
+        System.debug(res2.getBody());
+   
+    }
+   
+   
+     public static void updateEmergencyTable(ID eId)
+    {
+          String ecardt1;
+        String ecardt2;
+        String ecardt3;
+        String ecardt4;
+        String ecardt5;
+        String ecardt6;
+        String ecardt7;
+        String ecardt8;
+        String ecardt9;
+        String ecardt10;
+        String ecardt11;
+        String ecardt12;
+        String ecardt13;
+        String ecardt14;
+        String ecardt15;
+        String ecardt16;
+        String ecardt17;
+        String ecardt18;
+        String ecardt19;
+        String ecardt20;
+        String ecardt21;
+        String ecardt22;
+        String ecardt23;
+        String ecardt24;
+        String ecardt25;
+        String ecardt26;
+        String ecardt27;
+        String ecardt28;
+        String ecardt29;
+        String ecardt30;
+        String ecardt31;
+        String ecardt32;
+        String ecardt33;
+        String ecardt34;
+        String ecardt35;
+        String ecardt36;
+        String ecardt37;
+        String ecardt38;
+        String ecardt39;
+        String ecardt40;
+        String ecardt41;
+        String ecardt42;
+        String ecardt43;
+        String ecardt44;
+        String ecardt45;
+        String ecardt46;
+        String ecardt47;
+        String ecardt48;
+        String ecardt49;
+        String ecardt50;
+        String ecardt51;
+        String ecardt52;
+        String ecardt53;
+        String ecardt54;
+        String ecardt55;
+        String ecardt56;
+        eCardEmergencyBackup__c eCardBackUpRec= [Select Id, IsUsed__c from eCardEmergencyBackup__c where id = : eId];
+        eCardBackUpRec.IsUsed__c = true;
+        update eCardBackUpRec;
+    }
+   
+
+}

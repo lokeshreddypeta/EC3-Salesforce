@@ -1,0 +1,55 @@
+UFP APEX TEST CLASS - DEPLOYMENT AND COVERAGE RUN
+===============================================
+
+Files to deploy
+---------------
+1. ADC_DTP_WS_UFPAccountCreate.txt
+2. ADC_DTP_UFP_EFSOEligibilityService.txt
+3. ADC_DTP_WS_UFPAccountCreateTest.txt
+
+Test class
+----------
+ADC_DTP_WS_UFPAccountCreateTest
+
+Salesforce setup required before run
+-----------------------------------
+- Person Accounts are enabled, with at least one Person Account record type.
+- The referenced Account, Enrollment__c, and eCardFulfillmentRequest__c fields
+  exist in the target org.
+- The existing Account trigger/AccountHandler and UFP dependencies are deployed.
+- The test creates its own ProgramEligibilitySetting__c data. It does not use
+  production customer or eCard data.
+
+How to run
+----------
+1. Deploy the three files above, converting the .txt source files to .cls if
+   your deployment tool requires the Apex extension.
+2. In Salesforce Setup > Apex Test Execution, run only:
+       ADC_DTP_WS_UFPAccountCreateTest
+3. Open the test result and confirm both class coverage figures:
+       ADC_DTP_WS_UFPAccountCreate
+       ADC_DTP_UFP_EFSOEligibilityService
+4. Use the displayed org result as the coverage record. Salesforce computes
+   coverage from the deployed source and installed automation; it cannot be
+   calculated reliably from source files alone.
+
+Coverage exercised by this class
+--------------------------------
+- Eligibility: missing prerequisites, same-product block, eligible adult,
+  existing enrollment, invalid Minor/caregiver, valid Minor, valid adult
+  caregiver, Day 1 consent failure, age failure, and unsupported product.
+- REST validation: missing Stage and invalid Account ID.
+- Screen 1: single Person Account response includes stored phone/SMS consent;
+  multiple matching Accounts return the compact 206 response.
+- Screen 2: Website1/GSP bypass persists the Account and Enrollment without a
+  TrialCard callout; ineligible latest request with an existing fulfilled eCard
+  returns 226 with no eCard/Reissued details.
+- Screen 3: diabetes answers and Enrollment stage are persisted and returned.
+- Response shaping: Screen 1, Screen 2, and Screen 3 response contracts.
+
+Expected result
+---------------
+The test must pass. The target is 90% or above for the two UFP classes. If the
+Salesforce execution result is below 90%, export the per-class coverage details
+and test failure messages; additional tests must be matched to the target org's
+installed eCard configuration and trigger validations rather than guessed.

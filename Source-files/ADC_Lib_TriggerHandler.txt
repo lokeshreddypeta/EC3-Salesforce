@@ -1,0 +1,58 @@
+/** 
+********************************************************************************
+Apex Class Name - ADC_Lib_TriggerHandler 
+Version - 1.0
+Created Date - Feb 18, 2017
+Function - Interface that defines various methods need to execute by implementing class.
+            
+Division - ADC
+
+Modification Log : 
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team           02/18/2017           Original Version
+*********************************************************************************
+*/
+public interface ADC_Lib_TriggerHandler 
+{
+   
+   /**
+     * isBeforeInsert
+     * This method is called in BEFORE trigger.
+     */
+   void isBeforeInsert();
+   
+   /**
+     * isBeforeUpdate
+     * This method is called in AFTER trigger.
+     */
+   void isBeforeUpdate();
+   
+   /**
+     * isBeforeDelete
+     * This method is called in BEFORE trigger.
+     */
+   void isBeforeDelete();
+   
+   /**
+     * isAfterInsert
+     * This method is called in AFTER trigger.
+     */
+   void isAfterInsert();
+   
+   /**
+     * isAfterUpdate
+     * This method is called in AFTER trigger.
+     */
+   void isAfterUpdate(); 
+   
+   /**
+     * isAfterDelete
+     * This method is called in AFTER trigger.
+     */
+   void isAfterDelete();
+   
+ 
+}

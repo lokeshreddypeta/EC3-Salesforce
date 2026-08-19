@@ -1,0 +1,1575 @@
+/**
+******************************************************************************
+Apex Class Name - ADC_DTP_WS_AccountCreate
+Version - 1.0
+Created Date - Jan 17, 2017
+Function - WS to create Person Account
+
+Division – ADC_DTP
+
+Modification Log :
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team        02/17/2017           Original Version
+**********************************************************************************
+*/
+
+@RestResource(urlMapping='/api/accountcreate')
+global with sharing class ADC_DTP_WS_AccountCreate
+{
+    static{
+        ADC_Lib_DebugManager.push('Class :: ADC_DTP_WS_AccountCreate');
+    }
+    static boolean isHomeActivation = false;
+    @HttpPost
+    global static ADC_DTP_DTO_Base.ReponseDTO createAccount(){
+        ADC_Lib_DebugManager.push('Method :: createAccount');
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard11;
+        String ecard12;
+        String ecard13;
+        String ecard14;
+        String ecard15;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+        ADC_DTP_DTO_Base.ResponseAccountLookup response = new ADC_DTP_DTO_Base.ResponseAccountLookup();
+        try{
+            //List<SObject> sobjectListInsert = new List<SObject>();
+            RestRequest req = RestContext.request;
+            //system.debug('req.requestBody==='+req.requestBody.toString());
+            string request = req.requestBody.toString();
+            Blob blobBody = req.requestBody;
+            ADC_DTP_AccountDTO_Base.AccountWrapper  accountDTO = (ADC_DTP_AccountDTO_Base.AccountWrapper)
+                JSON.deserialize(blobBody.toString(), ADC_DTP_AccountDTO_Base.AccountWrapper.class);        
+           
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String,AccountLookupStatusCode__c> AccountLookupStatusCode = customSetting.getAccountLookupStatusCode();
+            string eCardType = accountDTO.eCardType;
+           
+            /* if(eCardType == null || eCardType== '' || eCardType == System.Label.eSample){
+eCardType = System.Label.eSample;
+}else if(eCardType != null & eCardType != '' && eCardType == System.Label.eFROeCard){
+eCardType = System.Label.eFROeCard;
+}*/
+           
+            if(eCardType == null || eCardType== '' || eCardType == System.Label.eFROeCard){
+                //  Now set eFRO as default- L-00507.
+                eCardType = System.Label.eFROeCard;
+            }
+            else if(eCardType != null & eCardType != '' && eCardType == System.Label.eSample){
+                eCardType = System.Label.eSample;
+            }
+            else if(eCardType != null & eCardType != '' && eCardType == 'eFSO'){
+                eCardType = 'eFSO';
+            }
+           
+            List<Account> accAlreadyExistsForAccountIdList = new List<Account>();
+            List<Account> accAlreadyExistsList = new List<Account>();
+            //If AccountId is provided in the request
+            //System.debug('accountDTO.AccountId::'+accountDTO.AccountId);
+            if(!String.isBlank(accountDTO.AccountId)){
+                //Removed Are you IOS field from SOQL statement by Erich for MFS Optimization
+                accAlreadyExistsForAccountIdList = [SELECT Id, FirstName,MiddleName,LastName,Phone,PersonEmail,PersonMailingStreet,PersonMailingCity,PersonMailingState,PersonMailingPostalCode,PersonMailingCountry,AcquisitionProgram__c,InsuranceCompanyName__pc,
+                                                    AcquisitionDate__c,DexcomSerialNumber__pc,EligibilitySelfCertification__c,TestingSupplierType__pc,ADCUniqueID__c, Account_Origin__pc, MarketingOptIn__pc,OptInVersion__pc,
+                                                    PersonMobilePhone, RxRetrievalOptIn__pc, RxEnrollmentStatus__c, eSampleEnrollmentStatus__c/*,Eligibility_for_Marketo_Sync__pc*/,FreeStyleDay1Program__pc,Day1ProgramConsent__pc,Day1ProgramStatus__c,FreeSensorOfferstatus__c,Day1EmailCode__pc,Day1ProgramEnrollmentSource__pc,
+                                                    WebsiteEvent__pc,EventAddress__pc,EventDate__pc,EventTime__pc,PGSAuthorizedInfo__pc,homeActivationStatus__c,Consent_Date__pc,HomeDeliveryConsent__pc,DiabetesType__pc,SupplierType__pc,InsulinSupplierName__pc,
+                                                    Diabetes_Confidence__pc,Diabetes_Management_Insights__pc,Diet_Exercise_Guidance__pc,/*Physician_Name__pc,*/Product_Announcements__pc,FreeStyle_LibreLink_app_Usage__pc,Diabetes_Management__pc,Product_Interested__c,Caregiver_First_Name__c,Caregiver_Last_Name__c,Caregiver_Age_Consent__c/*,Telehealth_Requested__c,Telehealth_Share_Consent__c*/
+                                                    FROM Account WHERE ADCUniqueID__c = :accountDTO.AccountId];
+               
+            }
+            system.debug('accAlreadyExistsForAccountIdList::'+accAlreadyExistsForAccountIdList);
+            //if Account with the given AccountId already exists
+            if(!accAlreadyExistsForAccountIdList.isEmpty()){
+                Account acc = mapAccount( accountDTO,request );
+               
+               
+               
+                System.debug('Updating Account : aac.AccountOrigin__c = ' + acc.Account_Origin__pc+'id::'+accountDTO.AccountId);
+                acc.Id = accAlreadyExistsForAccountIdList[0].Id;
+                try{
+                    //update acc;
+                    System.debug('acc11111==>'+acc);
+                    Database.DMLOptions dml = new Database.DMLOptions();
+                    dml.DuplicateRuleHeader.AllowSave = true;
+                    Database.SaveResult sr = Database.update(acc, dml);
+                    // System.debug('sr:::'+sr);
+                    // System.debug(' acc.PGSAuthorizedInfo__pc:::'+ acc.PGSAuthorizedInfo__pc);
+                   
+                    if (!sr.isSuccess()) {                  
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileUpdatingAccount).StatusCode__c;
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileUpdatingAccount).StatusCodeDescription__c;
+                       
+                        for(Database.Error item1 : sr.getErrors()){response.exceptionMessage = item1.getMessage();
+                                                                  }
+                        response.account = getAccountLookupDTOWrapper(acc);return response;
+                    }
+                }
+                catch(DmlException DMLexc){
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileUpdatingAccount).StatusCode__c; response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileUpdatingAccount).StatusCodeDescription__c;
+                    response.exceptionMessage = DMLexc.getMessage();return response;
+                }
+                accAlreadyExistsList.add(acc);
+            }
+            else{
+                // system.debug('accountDTO===='+accountDTO);
+                list<Account> duplicateAccountList = new list<Account>();
+                Account duplicateAccount = mapAccount( accountDTO ,request );
+               
+                Savepoint sp = Database.setSavepoint();
+                Database.SaveResult sr = Database.insert(duplicateAccount, false);
+               
+                if (!sr.isSuccess()){
+                    // Insertion failed due to duplicate detected
+                    for(Database.Error duplicateError : sr.getErrors()){
+                        if (duplicateError instanceof Database.DuplicateError){
+                            Datacloud.DuplicateResult duplicateResult = ((Database.DuplicateError)duplicateError).getDuplicateResult();
+                            //System.debug('Duplicate records have been detected by:: ' + duplicateResult.getDuplicateRule());
+                            //System.debug('getDuplicateResult:: ' + duplicateResult);
+                           
+                            //System.debug('duplicateResult.getErrorMessage()::'+duplicateResult.getErrorMessage());
+                            string errorMsg = duplicateResult.getErrorMessage();
+                            if(errorMsg.containsIgnoreCase('duplicate record')){
+                                System.debug('duplicateResult.getMatchResults()::'+duplicateResult.getMatchResults());
+                                list<Datacloud.MatchResult> matchResults = new list<Datacloud.MatchResult>();
+                                matchResults = duplicateResult.getMatchResults();
+                                if(!matchResults.isEmpty() && matchResults[0] != null && matchResults[0].getMatchRecords() != null && !matchResults[0].getMatchRecords().isEmpty()){
+                                    list<Datacloud.MatchRecord> matchRecords = new list<Datacloud.MatchRecord>();
+                                    for(Datacloud.MatchRecord itemMatchRec : matchResults[0].getMatchRecords()){
+                                        duplicateAccountList.add((Account)itemMatchRec.getRecord());
+                                    }
+                                }
+                            }
+                            // System.debug('matchResults::'+duplicateAccountList);
+                        }
+                        else{
+                            //Should catch all other errors
+                            System.debug('Error thrown but not a dupe result');
+                        }
+                    }
+                }
+               
+                else{
+                    System.debug('sr::'+sr);
+                    Database.rollback(sp);
+                }
+               
+                set<Id> setAccId = new Set<Id>();
+                for (Account item : duplicateAccountList) {
+                    if (!setAccId.contains(item.Id)) setAccId.add(item.Id);
+                }
+                System.debug('setAccId==>' + setAccId);
+                //Removed Are you IOS field from SOQL statement by Erich for MFS Optimization
+                //Added by Sandhya on date 19-05-2026 - Subquery to check for existing eFSO cards for smart duplicate selection
+                List<Account> accExistsListTemp = new List<Account>();
+                if (!setAccId.isEmpty()) {
+                    accExistsListTemp = [SELECT Id, FirstName, MiddleName, LastName, Phone, PersonEmail, PersonMailingStreet, PersonMailingCity, TestingSupplierType__pc, PersonMailingState, PersonMailingPostalCode, PersonMailingCountry, AcquisitionProgram__c, InsuranceCompanyName__pc,
+                                         AcquisitionDate__c, DexcomSerialNumber__pc, EligibilitySelfCertification__c, ADCUniqueID__c, Account_Origin__pc, MarketingOptIn__pc, OptInVersion__pc,
+                                         PersonMobilePhone, RxRetrievalOptIn__pc, eSampleEnrollmentStatus__c, RxEnrollmentStatus__c/*,Eligibility_for_Marketo_Sync__pc*/, FreeStyleDay1Program__pc, Day1ProgramConsent__pc, Day1ProgramStatus__c, FreeSensorOfferstatus__c, Day1EmailCode__pc, Day1ProgramEnrollmentSource__pc,
+                                         WebsiteEvent__pc, EventAddress__pc, EventDate__pc, EventTime__pc, PGSAuthorizedInfo__pc, homeActivationStatus__c, Consent_Date__pc, HomeDeliveryConsent__pc, DiabetesType__pc, SupplierType__pc, InsulinSupplierName__pc,
+                                         Diabetes_Confidence__pc, Diabetes_Management_Insights__pc, /*Physician_Name__pc,*/ Diet_Exercise_Guidance__pc, Product_Announcements__pc, FreeStyle_LibreLink_app_Usage__pc, Diabetes_Management__pc, Product_Interested__c, Caregiver_First_Name__c, Caregiver_Last_Name__c, Caregiver_Age_Consent__c
+                                         FROM Account WHERE isPersonAccount = true AND Id IN :setAccId];
+                }
+               
+                // system.debug('accExistsListTemp size==== '+accExistsListTemp.size());
+                System.debug('accExistsListTemp==== ' + accExistsListTemp);
+                //system.debug('accExistsListTemp==== '+accExistsListTemp[0].id);
+                if (!accExistsListTemp.isEmpty()) {
+                    //Added by Lokesh on date 19-05-2026 - Smart duplicate selection: prioritize account with existing eFSO card to prevent wrong account selection
+                    Account selectedAccount = null;
+                    // added by Lokesh on 20-05-2026
+                    // Query eCardFulfillmentRequest__c records explicitly (avoid relying on child relationship name)
+                    List<eCardFulfillmentRequest__c> efsosForAccounts = new List<eCardFulfillmentRequest__c>();
+                    if (!setAccId.isEmpty()) {
+                        efsosForAccounts = [SELECT Id, Account__c, eCardType__c, CreatedDate
+                                            FROM eCardFulfillmentRequest__c
+                                            WHERE Account__c IN :setAccId AND eCardType__c = 'eFSO'
+                                            ORDER BY CreatedDate DESC NULLS LAST];
+                    }
+                    Map<Id, List<eCardFulfillmentRequest__c>> efsosByAccount = new Map<Id, List<eCardFulfillmentRequest__c>>();
+                    for (eCardFulfillmentRequest__c e : efsosForAccounts) {
+                        if (!efsosByAccount.containsKey(e.Account__c)) {
+                            efsosByAccount.put(e.Account__c, new List<eCardFulfillmentRequest__c>());
+                        }
+                        efsosByAccount.get(e.Account__c).add(e);
+                    }
+                   
+                    for (Account tempAcc : accExistsListTemp) {
+                        if (efsosByAccount.containsKey(tempAcc.Id) && !efsosByAccount.get(tempAcc.Id).isEmpty()) {
+                            selectedAccount = tempAcc;
+                            break;
+                        }
+                    }
+                    if(selectedAccount == null) {
+                        selectedAccount = accExistsListTemp[0];
+                    }
+                    //End of smart duplicate selection logic - Added by Sandhya on date 19-05-2026
+                   
+                    Account acc = mapAccount( accountDTO,request );
+                   
+                    //Marketing-Opt-in Changes
+                    //system.debug('acc.MarketingOptIn__pc::'+acc.MarketingOptIn__pc);
+                    //system.debug('acc.OptInVersion__pc::'+acc.OptInVersion__pc);
+                    //system.debug('accExistsListTemp[0].MarketingOptIn__pc::'+accExistsListTemp[0].MarketingOptIn__pc);
+                    //system.debug('accExistsListTemp[0].OptInVersion__pc::'+accExistsListTemp[0].OptInVersion__pc);
+                    if(acc.Day1ProgramStatus__c == System.Label.Enrolled || acc.homeActivationStatus__c == System.Label.Enrolled){
+                        if(acc.MarketingOptIn__pc == System.Label.Opt_Out && acc.OptInVersion__pc == System.Label.Opt_Out){
+                            system.debug('acc.OptInVersion__pc1111::'+acc.OptInVersion__pc);
+                            acc.MarketingOptIn__pc = accExistsListTemp[0].MarketingOptIn__pc;
+                            acc.OptInVersion__pc = accExistsListTemp[0].OptInVersion__pc;
+                        }else if(acc.MarketingOptIn__pc == System.Label.Opt_In && acc.OptInVersion__pc == System.Label.OptInVersionEmailOnly){
+                            if(accExistsListTemp[0].OptInVersion__pc == System.label.OptInVersionCallOnly ||
+                               accExistsListTemp[0].OptInVersion__pc == System.label.OptInVersionEmailAndCall){
+                                   //acc.OptInVersion__pc = System.Label.OptInVersionEmailAndCall;
+                               }
+                        }else if(acc.MarketingOptIn__pc == System.Label.Opt_In && acc.OptInVersion__pc == System.Label.OptInVersionCallOnly){
+                            if(accExistsListTemp[0].OptInVersion__pc == System.label.OptInVersionEmailOnly ||
+                               accExistsListTemp[0].OptInVersion__pc == System.label.OptInVersionEmailAndCall){
+                                   //acc.OptInVersion__pc = System.Label.OptInVersionEmailAndCall;
+                               }
+                        }
+                    }
+                    //Marketing-Opt-in Changes
+                   
+                    acc.Id = selectedAccount.Id;
+                   
+                    // selectedAccount.MarketingOptIn__pc = accountDTO.marketingOptIn;
+                   
+                    Database.DMLOptions dml = new Database.DMLOptions();
+                    dml.DuplicateRuleHeader.AllowSave = true; // If set as true then It will save.
+                    system.debug('acc.AdcuniqueId::'+acc.ADCUniqueID__c);
+                    Database.SaveResult sr1 = Database.update(acc, dml);
+                    system.debug('acc.AdcuniqueId::::'+acc.ADCUniqueID__c);
+                    system.debug('sr1::'+sr1.getErrors());
+                    if (!sr1.isSuccess()){                  
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileUpdatingAccount).StatusCode__c;response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileUpdatingAccount).StatusCodeDescription__c;
+                       
+                        for(Database.Error item1 : sr1.getErrors()){
+                            response.exceptionMessage = item1.getMessage();
+                            // System.debug('response.exceptionMessage ::'+response.exceptionMessage );
+                        }
+                        response.account = getAccountLookupDTOWrapper(accExistsListTemp[0]); return response;
+                    }  
+                    System.debug('selectedAccount.Id==>'+selectedAccount.Id);
+                    //Removed Are you IOS field from SOQL statement by Erich for MFS Optimization
+                    accAlreadyExistsList = [SELECT Id, FirstName,MiddleName,LastName,Phone,PersonEmail,PersonMailingStreet,PersonMailingCity,PersonMailingState,PersonMailingPostalCode,PersonMailingCountry,
+                                            AcquisitionProgram__c,InsuranceCompanyName__pc,TestingSupplierType__pc,AcquisitionDate__c,DexcomSerialNumber__pc,EligibilitySelfCertification__c,ADCUniqueID__c, Account_Origin__pc, MarketingOptIn__pc,FreeStyleDay1Program__pc,Day1ProgramConsent__pc,Day1ProgramStatus__c,FreeSensorOfferstatus__c,Day1EmailCode__pc,Day1ProgramEnrollmentSource__pc,
+                                            PersonMobilePhone, RxRetrievalOptIn__pc, eSampleEnrollmentStatus__c,DiabetesType__pc,SupplierType__pc,InsulinSupplierName__pc,homeActivationStatus__c, RxEnrollmentStatus__c,Consent_Date__pc,HomeDeliveryConsent__pc,
+                                            Diabetes_Confidence__pc,Diabetes_Management_Insights__pc,/*Physician_Name__pc,*/Diet_Exercise_Guidance__pc,Product_Announcements__pc,FreeStyle_LibreLink_app_Usage__pc,Diabetes_Management__pc,Product_Interested__c,Caregiver_First_Name__c,Caregiver_Last_Name__c,Caregiver_Age_Consent__c/*,Telehealth_Requested__c,Telehealth_Share_Consent__c*/
+                                            FROM Account WHERE Id = :selectedAccount.Id];
+                    System.debug('accAlreadyExistsList==>'+accAlreadyExistsList);
+                    System.debug('accAlreadyExistsList[0] ' + accAlreadyExistsList[0].MarketingOptIn__pc);
+                    System.debug('accAlreadyExistsList[0] ' + accAlreadyExistsList[0].DexcomSerialNumber__pc);
+                }
+            }
+           
+            // System.debug('sr::');
+            Boolean eSampleFlag = false;
+            Boolean RxRFlag = false;
+            Account acc = new Account();
+            System.debug('accAlreadyExistsList==>'+accAlreadyExistsList);
+            if(accAlreadyExistsList.isEmpty()){
+                acc = mapAccount( accountDTO ,request );
+               
+                system.debug('acc========= '+acc);
+                System.debug('Creating Account : aac.Account_Origin__pc' + acc.Account_Origin__pc);
+                try{
+                   
+                    ADC_DTP_AccountHandler.acntStopRecursionForInsert = false;
+                    insert acc;    
+                } catch(DmlException DMLexc){
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingAccount).StatusCode__c;
+                    response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingAccount).StatusCodeDescription__c;
+                    //response.exceptionMessage = DMLexc.getMessage();
+                    //System.debug('--------------- exception on Account ' + DMLexc.getMessage());
+                    return response;
+                }
+            }
+            //Added by Sandhya on date 19-05-2026 - Defensive check to prevent LIST INDEX OUT OF BOUNDS error when no duplicates or account insert fails
+            Account accforEcardRxR;
+            if(accAlreadyExistsList != null && !accAlreadyExistsList.isEmpty() && accAlreadyExistsList.size() > 0){
+                accforEcardRxR = accAlreadyExistsList[0];
+            } else {
+                accforEcardRxR = acc;
+            }
+            //End of defensive check - Added by Sandhya on date 19-05-2026
+           
+            //If any information regarding eCard has been sent in the request, set eSampleFlag flag
+            if((!String.isBlank(accountDTO.MemberID) || !String.isBlank(accountDTO.GroupID) || !String.isBlank(accountDTO.Bin)
+                || !String.isBlank(accountDTO.eCardType) || !String.isBlank(accountDTO.eCardStatus) || !String.isBlank(accountDTO.FulfillmentType) || !String.isBlank(accountDTO.ExpirationDate) || !String.isBlank(accountDTO.IssueDate) || accountDTO.eCardType == System.Label.BGM_eCard) && accountDTO.eCardType != 'eFSO')
+               
+                /*if(!String.isBlank(accountDTO.MemberID) && !String.isBlank(accountDTO.GroupID)
+&& !String.isBlank(accountDTO.Bin)
+&& accforEcardRxR.eSampleEnrollmentStatus__c==System.Label.EligibleAndNotOffered)
+*/
+            {
+               
+                eSampleFlag = true;
+            }
+            System.debug('eSampleFlag::'+eSampleFlag);
+            // If any information regarding RxR has been sent in the request, set RxRFlag flag
+            if((!String.isBlank(accountDTO.Sensor) || !String.isBlank(accountDTO.Reader) || !String.isBlank(accountDTO.RxProductOther)
+                || !String.isBlank(accountDTO.PharmacyName) || !String.isBlank(accountDTO.PharmacyNPI) || !String.isBlank(accountDTO.PharmacyAddress)
+                || !String.isBlank(accountDTO.PharmacyCity) || !String.isBlank(accountDTO.PharmacyState) || !String.isBlank(accountDTO.PharmacyZip)
+                || !String.isBlank(accountDTO.PhysicianFirstName) || !String.isBlank(accountDTO.PhysicianLastName) || !String.isBlank(accountDTO.PhysicianCity)
+                || !String.isBlank(accountDTO.PhysicianState) || !String.isBlank(accountDTO.PhysicianZip) || !String.isBlank(accountDTO.PhysicianPhone)
+                || !String.isBlank(accountDTO.PhysicianFax) || !String.isBlank(accountDTO.PhysicianNPI))
+              )
+            {
+                RxRFlag = true;
+            }
+            System.debug('accAlreadyExistsList = = = ' + accAlreadyExistsList);
+            //If Account doesn't exist
+            if(accAlreadyExistsList.isEmpty()){
+                if(!eSampleFlag && !RxRFlag){
+                    /*case newCase = new case();
+newCase.AccountId = acc.id;
+//newCase.Type = System.label.websiteCaseType;
+newCase.DispositionReasonCodes__c = System.label.websiteCaseDisposition;
+//newCase.CaseReason__c = System.label.websiteCaseReason;
+newCase.Origin = System.Label.Website;
+newCase.Status = system.label.CaseClosed;
+newCase.RecordTypeid = getRecordType(System.Label.Closed_Case_Record_Type).id;
+insert newCase;*/
+                }
+                System.debug('acc.id====>>>>>'+acc.id);
+                Blob encrypted;
+                Encryption_Key__c enc = [Select key__c from Encryption_Key__c where key__c != null limit 1];
+                System.debug('enc===>'+enc);
+                if(acc.id != null){
+                    Blob data = Blob.ValueOf(acc.id);
+                    //Blob genKey = Crypto.generateAesKey(256);
+                   
+                    //System.debug('keyFromCustmSettngs==>'+keyFromCustmSettngs);
+                    //Blob key= Blob.valueOf(enc.Key__c);
+                    Blob keyFromCustmSettngs = EncodingUtil.base64decode(enc.Key__c);
+                    //System.debug('key121212==>'+key);
+                    encrypted = Crypto.encryptWithManagedIV('AES256',keyFromCustmSettngs,data);
+                    //System.debug('Encrypted Data ==> ' +EncodingUtil.base64Encode(encrypted));
+                }
+               
+                if(isHomeActivation){
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountCreated).StatusCode__c;response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountCreated).StatusCodeDescription__c + ' related to Home Activation';
+                    response.SalesforceAccountID = EncodingUtil.urlEncode(EncodingUtil.base64Encode(encrypted), 'UTF-8');
+                   
+                }
+                else{
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountCreated).StatusCode__c;
+                    response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountCreated).StatusCodeDescription__c;
+                    response.SalesforceAccountID = EncodingUtil.urlEncode(EncodingUtil.base64Encode(encrypted), 'UTF-8');
+                    System.debug('response.statusMessage==>'+response.statusMessage);
+                    System.debug('response.statusCode==>'+response.statusCode);
+                }
+                //If both eCard and RxR info is provided in the response
+                if(eSampleFlag && RxRFlag){
+                    eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, acc );
+                    try{
+                        insert eCard;
+                    } catch(DmlException DMLexc){
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCode__c;
+                       
+                       
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCodeDescription__c;
+                        response.exceptionMessage = DMLexc.getMessage();
+                        return response;
+                    }
+                    response.eCard = getResponseAccountLookupECardInfo(eCard);
+                    RxRResponseWrapper RxRWrapper =  mapRxRequest( accountDTO, acc );
+                    //insert RxR;
+                    if(!RxRWrapper.DMLExceptionFlag){
+                        Rx_Request__c RxR = RxRWrapper.rxR;
+                        response.RxR = getResponseAccountLookupRxRInfo(RxR);
+                       
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.Account_and_eSample_card_created).StatusCode__c;
+                        if(accountDTO.eCardType == System.Label.BGM_eCard) response.statusCode = AccountLookupStatusCode.get(System.Label.Account_and_BGM_card_created).StatusCode__c;
+                       
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_and_eSample_card_created).StatusCodeDescription__c;
+                        if(accountDTO.eCardType == System.Label.BGM_eCard)response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_and_BGM_card_created).StatusCodeDescription__c;
+                       
+                       
+                       
+                        /*
+response.statusCode = AccountLookupStatusCode.get(System.Label.Account_eSample_and_RxR_created).StatusCode__c;
+response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_eSample_and_RxR_created).StatusCodeDescription__c;
+*/
+                    }
+                    else{
+                        response.RxR = null;response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c;
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c; response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                    }
+                }
+                // eFSO
+                else if(eCardType == 'eFSO')
+                {
+                    eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, acc );
+                    try{
+                        insert eCard;
+                        System.debug('eFSOeCard::'+eCard);
+                        response.eCard = getResponseAccountLookupECardInfo(eCard);
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.Account_and_eFSO_card_created).StatusCode__c;
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_and_eFSO_card_created).StatusCodeDescription__c;
+                       
+                    }
+                    catch(DmlException DMLexc){                        
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeFSO).StatusCode__c;
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeFSO).StatusCodeDescription__c;
+                        response.exceptionMessage = DMLexc.getMessage(); return response;
+                    }
+                }
+                //If only eCard info is present in request
+                else if(eSampleFlag && !RxRFlag)
+                {
+                   
+                    eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, acc );
+                    try{
+                        insert eCard;
+                        System.debug('eCard::'+eCard);
+                        response.eCard = getResponseAccountLookupECardInfo(eCard);
+                       
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.Account_and_eSample_card_created).StatusCode__c;
+                        if(accountDTO.eCardType == System.Label.BGM_eCard) response.statusCode = AccountLookupStatusCode.get(System.Label.Account_and_BGM_card_created).StatusCode__c;
+                       
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_and_eSample_card_created).StatusCodeDescription__c;
+                        if(accountDTO.eCardType == System.Label.BGM_eCard) response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_and_BGM_card_created).StatusCodeDescription__c;      
+                       
+                       
+                        /*
+response.statusCode = AccountLookupStatusCode.get(System.Label.Account_and_eSample_card_created).StatusCode__c;
+response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_and_eSample_card_created).StatusCodeDescription__c;
+*/
+                    } catch(DmlException DMLexc){
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCode__c;
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCodeDescription__c;
+                       
+                        response.exceptionMessage = DMLexc.getMessage(); return response;
+                    }
+                    //return response;
+                }
+                //If only RxR info is present in request
+                else if(!eSampleFlag && RxRFlag){RxRResponseWrapper RxRWrapper =  mapRxRequest( accountDTO, acc );
+                                                 //insert RxR;
+                                                 if(!RxRWrapper.DMLExceptionFlag){
+                                                     Rx_Request__c RxR = RxRWrapper.rxR;
+                                                     response.RxR = getResponseAccountLookupRxRInfo(RxR);response.statusCode = AccountLookupStatusCode.get(System.Label.Account_and_RxR_created).StatusCode__c;
+                                                     response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_and_RxR_created).StatusCodeDescription__c;
+                                                 }
+                                                 else{
+                                                     response.RxR = null;response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c;
+                                                     response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c;response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                                                 }
+                                                }
+               
+                //
+                // Retrieve newly created Account in order to include ADCUniqueID__c (Autogenerated field) in the response
+                //
+                //Removed Are you IOS field from SOQL statement by Erich for MFS Optimization
+                acc = [SELECT Id, FirstName,MiddleName,LastName,Phone,PersonEmail,PersonMailingStreet,
+                       PersonMailingCity,PersonMailingState,PersonMailingPostalCode,TestingSupplierType__pc,PersonMailingCountry,AcquisitionProgram__c,InsuranceCompanyName__pc,AcquisitionDate__c,DexcomSerialNumber__pc,FreeStyleDay1Program__pc,Day1ProgramConsent__pc,EligibilitySelfCertification__c,ADCUniqueID__c, MarketingOptIn__pc, PersonMobilePhone, RxRetrievalOptIn__pc,Consent_Date__pc,homeActivationStatus__c,
+                       HomeDeliveryConsent__pc,DiabetesType__pc,SupplierType__pc,InsulinSupplierName__pc,Diabetes_Confidence__pc,Diabetes_Management_Insights__pc,Diet_Exercise_Guidance__pc,Product_Announcements__pc,/*Physician_Name__pc,*/FreeStyle_LibreLink_app_Usage__pc,Diabetes_Management__pc,Day1ProgramStatus__c,FreeSensorOfferstatus__c,Day1EmailCode__pc,Day1ProgramEnrollmentSource__pc,Product_Interested__c,Caregiver_First_Name__c,Caregiver_Last_Name__c,Caregiver_Age_Consent__c/*,Telehealth_Requested__c,Telehealth_Share_Consent__c*/
+                       FROM Account WHERE Id=:acc.Id];
+                response.account = getAccountLookupDTOWrapper(acc);
+            }
+            //If Account already exists
+            else
+            {
+                System.debug('accAlreadyExistsList==>'+accAlreadyExistsList);
+                Encryption_Key__c enc = [Select key__c from Encryption_Key__c where key__c != null limit 1];
+                Blob keyFromCustmSettngs = EncodingUtil.base64decode(enc.Key__c);
+                Blob encryptedAccountId;
+                String encryptedAccountIdString;
+                if(accAlreadyExistsList[0].Id != null){
+                    Blob data = Blob.ValueOf(accAlreadyExistsList[0].Id);
+                    //Blob key= Crypto.generateAesKey(256);
+                    //System.debug('key323232==>'+key);
+                    encryptedAccountId = Crypto.encryptWithManagedIV('AES256',keyFromCustmSettngs,data);
+                    encryptedAccountIdString = EncodingUtil.urlEncode(EncodingUtil.base64Encode(encryptedAccountId), 'UTF-8');
+                    //System.debug('Encrypted Data ==> ' +EncodingUtil.base64Encode(encryptedAccountId));
+                }
+                if(isHomeActivation){
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExist).StatusCode__c;
+                    response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExist).StatusCodeDescription__c + ' related to Home Activation';
+                    response.SalesforceAccountID = encryptedAccountIdString;
+                   
+                }
+                else{
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExist).StatusCode__c;
+                    response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExist).StatusCodeDescription__c;
+                    response.SalesforceAccountID = encryptedAccountIdString;
+                    System.debug('response.statusMessage==>'+response.statusMessage);
+                    System.debug('response.statusCode==>'+response.statusCode);
+                }
+               
+                response.account = getAccountLookupDTOWrapper(accAlreadyExistsList[0]);
+                System.debug('accAlreadyExistsList[0].Id==>'+accAlreadyExistsList[0].Id);
+                System.debug('accAlreadyExistsList[0].PersonEmail==>'+accAlreadyExistsList[0].PersonEmail);
+                List<eCardFulfillmentRequest__c> relatedeSampleCard = [SELECT Id, Status__c,eCardType__c,eCardIssueDate__c,eCardExpirationDate__c, MemberID__c,Group__c,BIN__c, IsReIssued__c
+                                                                       FROM eCardFulfillmentRequest__c
+                                                                       WHERE Account__c =:accAlreadyExistsList[0].Id
+                                                                       AND eCardType__c ='eFSO' ORDER BY CreatedDate DESC NULLS LAST LIMIT 1];
+                System.debug('relatedeSampleCard==>'+relatedeSampleCard);
+                List<Rx_Request__c> relatedRxRList = [SELECT Id, Status__c,RxRStatusDescription__c,Rx_Retrieval_ID__c,SensorQty__c,ReaderQty__c
+                                                      FROM Rx_Request__c WHERE CustomerName__c=:accAlreadyExistsList[0].Id LIMIT 1];
+                //If neither eSample card nor RxR exists for the existing Account
+                if(!relatedeSampleCard.isEmpty() && !relatedRxRList.isEmpty() && relatedeSampleCard[0].eCardType__c != 'eFSO'){
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxrAndESample).StatusCode__c;response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxrAndESample).StatusCodeDescription__c;
+                    response.eCard = getResponseAccountLookupECardInfo(relatedeSampleCard[0]);response.RxR = getResponseAccountLookupRxRInfo(relatedRxRList[0]);
+                }
+                //If only eSample card exists, Rxr doesn't exist for the existing Account
+                else if(!relatedeSampleCard.isEmpty() && relatedeSampleCard[0].eCardType__c != 'eFSO'){
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithESample).StatusCode__c; response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithESample).StatusCodeDescription__c;
+                    response.eCard = getResponseAccountLookupECardInfo(relatedeSampleCard[0]);
+                }
+                else if(!relatedeSampleCard.isEmpty() && relatedeSampleCard[0].eCardType__c == 'eFSO'){
+                   
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundwitheFSO).StatusCode__c;
+                    response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundwitheFSO).StatusCodeDescription__c;
+                    response.eCard = getResponseAccountLookupECardInfo(relatedeSampleCard[0]);
+                   
+                }
+                //If only RxR exists, eSample doesn't exist for the existing Account
+                else if(!relatedRxRList.isEmpty()){
+                    response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR).StatusCode__c;response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR).StatusCodeDescription__c;
+                    response.RxR = getResponseAccountLookupRxRInfo(relatedRxRList[0]);
+                }
+               
+                //Added by Sandhya on date 19-05-2026 - Defensive check to prevent LIST INDEX OUT OF BOUNDS error when accessing relatedeSampleCard
+                if(relatedeSampleCard != null && !relatedeSampleCard.isEmpty())
+                {
+                   
+                    if(accountDTO.Reissued != null && accountDTO.Reissued){
+                       
+                       
+                        accountDTO.MemberID = relatedeSampleCard[0].MemberID__c;
+                        accountDTO.GroupID = relatedeSampleCard[0].Group__c;
+                        accountDTO.Bin = relatedeSampleCard[0].BIN__c;
+                        accountDTO.eCardStatus = 'Fulfilled';
+                        accountDTO.FulfillmentType = 'Email';
+                        accountDTO.ExpirationDate = String.valueOf( System.NOW() + 60);
+                        accountDTO.IssueDate = String.valueOf(relatedeSampleCard[0].eCardIssueDate__c);
+                        accountDTO.eCardType = 'eFSO';
+                        String insertedCardmemberID=accountDTO.MemberID;
+                        eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, accAlreadyExistsList[0] );
+                        Activatecard(eCard.ID,'328',ecard.MemberID__c);
+                       
+                        try{
+                            system.debug('efSO existing :::'+eCard);
+                            insert eCard;
+                           
+                            response.eCard = getResponseAccountLookupECardInfo(eCard);                            
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExistseFSOcreated).StatusCode__c;                            
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExistseFSOcreated).StatusCodeDescription__c;
+                            relatedeSampleCard[0].IsReIssued__c = true;
+                            update relatedeSampleCard;
+                           
+                           
+                           
+                           
+                        } catch(DmlException DMLexc){
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeFSO).StatusCode__c;
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeFSO).StatusCodeDescription__c;
+                            response.exceptionMessage = DMLexc.getMessage();
+                            //added by sandhya 7-4-2026 start
+                            ADC_Lib_DebugManager.debugException(DMLexc);
+                            //Email message added by Lokesh requested by Erich - May/9/2022
+                            Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+                            message.toAddresses = new String[] {string.valueof(System.label.ActivateCardStatusCodeEmilsRece)};
+                                message.subject = 'Something went wrong with eCard Activation';
+                            message.plainTextBody = '  For the eFSO eCard Id : ' + eCard + ' and the eFSO eCard MemeberId: ' +insertedCardmemberID + '  For the eFSO eCard exception error message : ' + DMLexc.getMessage();
+                            Messaging.SingleEmailMessage[] messages = new List<Messaging.SingleEmailMessage> {message};
+                                Messaging.SendEmailResult[] results = Messaging.sendEmail(messages);
+                           
+                        }
+                       
+                       
+                    }
+                }
+                //End of defensive check and eFSO reissue logic - Added by Sandhya on date 19-05-2026
+               
+                if(eSampleFlag && !RxRFlag){
+                    if(relatedeSampleCard.isEmpty()){
+                        eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, accAlreadyExistsList[0] );
+                        try{
+                            insert eCard; response.eCard = getResponseAccountLookupECardInfo(eCard);
+                           
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExistseCardcreated).StatusCode__c;
+                            if(accountDTO.eCardType == System.Label.BGM_eCard) response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExistsBGMcreated).StatusCode__c;
+                           
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExistseCardcreated).StatusCodeDescription__c;
+                            if(accountDTO.eCardType == System.Label.BGM_eCard)response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExistsBGMcreated).StatusCodeDescription__c;
+                            /*
+response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExistseCardcreated).StatusCode__c;
+response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExistseCardcreated).StatusCodeDescription__c;
+*/
+                        } catch(DmlException DMLexc){
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCode__c;response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCodeDescription__c;response.exceptionMessage = DMLexc.getMessage();
+                           
+                        }
+                       
+                    }
+                }
+                else if(eCardType == 'eFSO'){
+                    if(relatedeSampleCard.isEmpty()){
+                        eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, accAlreadyExistsList[0] );
+                        try{
+                            system.debug('efSO existing :::'+eCard);
+                            insert eCard;
+                            response.eCard = getResponseAccountLookupECardInfo(eCard);                            
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExistseFSOcreated).StatusCode__c;                            
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExistseFSOcreated).StatusCodeDescription__c;
+                           
+                        } catch(DmlException DMLexc){
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeFSO).StatusCode__c;
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeFSO).StatusCodeDescription__c;
+                            response.exceptionMessage = DMLexc.getMessage();
+                           
+                        }
+                    }
+                }
+                //If only RxR info is present in the request
+               
+               
+                else if(!eSampleFlag && RxRFlag){
+                    //If RxR related to that Account already exists
+                    if(!relatedRxRList.isEmpty()){
+                        response.RxR = getResponseAccountLookupRxRInfo(relatedRxRList[0]); response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR).StatusCode__c;
+                        response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR).StatusCodeDescription__c;
+                       
+                        Boolean rxRRissueEligibility = getRxRReissueEligibilty(accAlreadyExistsList[0], accountDTO);
+                        if(rxRRissueEligibility) { RxRResponseWrapper RxRWrapper = mapRxRequest(accountDTO, accAlreadyExistsList[0]);
+                                                 
+                                                  if(!RxRWrapper.DMLExceptionFlag){
+                                                      Rx_Request__c reissuedRxR = RxRWrapper.rxR; response.RxR = getResponseAccountLookupRxRInfo(reissuedRxR);
+                                                      response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExistsRxRCreated).StatusCode__c; response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExistsRxRCreated).StatusCodeDescription__c;
+                                                  }
+                                                  else                            {
+                                                      response.RxR = null; response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c;
+                                                      response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c;response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                                                  }
+                                                 }
+                    }
+                    //If no Rxr related to the existing account
+                    else{
+                        RxRResponseWrapper RxRWrapper =  mapRxRequest( accountDTO, accAlreadyExistsList[0] );
+                        if(!RxRWrapper.DMLExceptionFlag){
+                            Rx_Request__c RxR = RxRWrapper.rxR; response.RxR = getResponseAccountLookupRxRInfo(RxR);
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.AccountExistsRxRCreated).StatusCode__c;
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountExistsRxRCreated).StatusCodeDescription__c;
+                        }
+                        else{
+                            response.RxR = null; response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c;
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c; response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                        }
+                    }
+                }
+                //If both eSample and RxR info is present in the request
+                else if(eSampleFlag && RxRFlag)
+                {
+                    //If neither eSample nor RxR already exists for the existing Account
+                    if(relatedeSampleCard.isEmpty() && relatedRxRList.isEmpty())
+                    {
+                        eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, accAlreadyExistsList[0] );
+                        try{
+                            insert eCard;
+                        } catch(DmlException DMLexc){response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCode__c;
+                                                     response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCodeDescription__c;response.exceptionMessage = DMLexc.getMessage();
+                                                     return response;
+                                                    }
+                        response.eCard = getResponseAccountLookupECardInfo(eCard);
+                        RxRResponseWrapper RxRWrapper =  mapRxRequest( accountDTO, accAlreadyExistsList[0] );
+                        system.debug('RxRWrapper===='+RxRWrapper);
+                        if(!RxRWrapper.DMLExceptionFlag){
+                            Rx_Request__c RxR = RxRWrapper.rxR;response.RxR = getResponseAccountLookupRxRInfo(RxR);
+                           
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCode__c;
+                            if(accountDTO.eCardType == System.Label.BGM_eCard) response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_BGM_RxR_created).StatusCode__c;
+                           
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCodeDescription__c;
+                            if(accountDTO.eCardType == System.Label.BGM_eCard) response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_BGM_RxR_created).StatusCodeDescription__c;
+                           
+                            /*
+response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCode__c;
+response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCodeDescription__c;
+*/
+                        }
+                        else {
+                            response.RxR = null;response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c;
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c; response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                        }
+                    }
+                    //If eSample exists for the existing Account, but RxR doesn't
+                    else if(!relatedeSampleCard.isEmpty() && relatedRxRList.isEmpty()){
+                        response.eCard = getResponseAccountLookupECardInfo(relatedeSampleCard[0]);RxRResponseWrapper RxRWrapper =  mapRxRequest( accountDTO, accAlreadyExistsList[0] );
+                        if(!RxRWrapper.DMLExceptionFlag){
+                            Rx_Request__c RxR = RxRWrapper.rxR;response.RxR = getResponseAccountLookupRxRInfo(RxR);
+                            response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWitheSam_RxRCreated).StatusCode__c;response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWitheSam_RxRCreated).StatusCodeDescription__c;
+                        }
+                        else {
+                            response.RxR = null; response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c;
+                            response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c; response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                        }
+                    }
+                    //If RxR exists for the existing Account, but eSample doesn't
+                    else if(relatedeSampleCard.isEmpty() && !relatedRxRList.isEmpty()) {eCardFulfillmentRequest__c eCard = mapEcard( accountDTO, accAlreadyExistsList[0] );
+                                                                                        try{
+                                                                                            insert eCard;
+                                                                                        }catch(DmlException DMLexc){response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCode__c; response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingeSample).StatusCodeDescription__c;
+                                                                                                                    response.exceptionMessage = DMLexc.getMessage();return response;
+                                                                                                                   }
+                                                                                        response.eCard = getResponseAccountLookupECardInfo(eCard); response.RxR = getResponseAccountLookupRxRInfo(relatedRxRList[0]);
+                                                                                       
+                                                                                       
+                                                                                        response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR_eSamCreated).StatusCode__c;
+                                                                                        if(accountDTO.eCardType == System.Label.BGM_eCard)response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR_BGMCreated).StatusCode__c;
+                                                                                       
+                                                                                        response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR_eSamCreated).StatusCodeDescription__c;
+                                                                                        if(accountDTO.eCardType == System.Label.BGM_eCard)response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR_BGMCreated).StatusCodeDescription__c;
+                                                                                       
+                                                                                        /*
+
+response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR_eSamCreated).StatusCode__c;
+response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxR_eSamCreated).StatusCodeDescription__c;
+*/
+                                                                                       
+                                                                                        Boolean rxRRissueEligibility = getRxRReissueEligibilty(accAlreadyExistsList[0], accountDTO);
+                                                                                        if(rxRRissueEligibility){
+                                                                                            System.debug('Rxr eligibility fulfilled!!!');
+                                                                                            RxRResponseWrapper RxRWrapper = mapRxRequest(accountDTO, accAlreadyExistsList[0]);
+                                                                                            if(!RxRWrapper.DMLExceptionFlag){
+                                                                                                Rx_Request__c reissuedRxR = RxRWrapper.rxR;response.RxR = getResponseAccountLookupRxRInfo(reissuedRxR);
+                                                                                               
+                                                                                                response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCode__c;
+                                                                                                if(accountDTO.eCardType == System.Label.BGM_eCard)response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_BGM_RxR_created).StatusCode__c;
+                                                                                               
+                                                                                                response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCodeDescription__c;
+                                                                                                if(accountDTO.eCardType == System.Label.BGM_eCard)response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_BGM_RxR_created).StatusCodeDescription__c;
+                                                                                                /*
+response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCode__c;
+response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCodeDescription__c;
+*/
+                                                                                            }
+                                                                                            else {
+                                                                                                response.RxR = null;response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c;
+                                                                                                response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c;response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                                                                                            }
+                                                                                        }
+                                                                                       }
+                    //If both RxR and eSample exist for the existing Account
+                    else if(!relatedeSampleCard.isEmpty() && !relatedRxRList.isEmpty()){
+                        response.eCard = getResponseAccountLookupECardInfo(relatedeSampleCard[0]);response.RxR = getResponseAccountLookupRxRInfo(relatedRxRList[0]);
+                        response.statusCode = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxrAndESample).StatusCode__c; response.statusMessage = AccountLookupStatusCode.get(System.Label.AccountFoundWithRxrAndESample).StatusCodeDescription__c;
+                       
+                        Boolean rxRRissueEligibility = getRxRReissueEligibilty(accAlreadyExistsList[0], accountDTO);
+                        if(rxRRissueEligibility){
+                            System.debug('Rxr eligibility fulfilled!!!');
+                            RxRResponseWrapper RxRWrapper = mapRxRequest(accountDTO, accAlreadyExistsList[0]);
+                            if(!RxRWrapper.DMLExceptionFlag){Rx_Request__c reissuedRxR = RxRWrapper.rxR;response.RxR = getResponseAccountLookupRxRInfo(reissuedRxR);
+                                                             
+                                                             response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCode__c;
+                                                             if(accountDTO.eCardType == System.Label.BGM_eCard)response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_BGM_RxR_created).StatusCode__c;
+                                                             
+                                                             response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCodeDescription__c;
+                                                             if(accountDTO.eCardType == System.Label.BGM_eCard) response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_BGM_RxR_created).StatusCodeDescription__c;
+                                                             
+                                                             
+                                                             /*  
+response.statusCode = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCode__c;
+response.statusMessage = AccountLookupStatusCode.get(System.Label.Account_Exists_eCard_RxR_created).StatusCodeDescription__c;
+*/
+                                                            }
+                            else{
+                                response.RxR = null;response.statusCode = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCode__c; response.statusMessage = AccountLookupStatusCode.get(System.Label.ExceptionWhileCreatingRxR).StatusCodeDescription__c; response.exceptionMessage = RxRWrapper.DMLExceptionMsg;
+                            }
+                        }
+                    }
+                   
+                }
+            }
+           
+            //response.exceptionMessage = '';
+           
+           
+           
+        }
+       
+        catch(Exception ex)
+        {
+            response.statusCode = System.label.StatusCodeOkButException;
+            response.statusMessage = System.Label.ExceptionOccurred;
+            response.exceptionMessage = ex.getMessage();
+            System.debug('------------------ - --- - - -   ' + ex.getTypeName());
+           
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+        }
+        return response;
+       
+    }
+   
+   
+   
+    public static Boolean getRxRReissueEligibilty(Account acc, ADC_DTP_AccountDTO_Base.AccountWrapper accountDTO)
+    {
+        ADC_Lib_DebugManager.push('Method :: getRxRReissueEligibilty');
+       
+        //try{
+        map<string,string> RxEligiblityMap = new map<string,string>();
+        RxEligiblityMap.put(system.label.sensorEligiblity,system.label.NA);
+        RxEligiblityMap.put(system.label.readerEligiblity,system.label.NA);
+       
+        RxEligiblityMap = ADC_DTP_Util_Common.getRxEligiblity( acc, accountDTO.Sensor,  accountDTO.Reader,
+                                                              accountDTO.PhysicianCity,  '',  accountDTO.PhysicianFirstName,  
+                                                              accountDTO.PhysicianLastName,  accountDTO.PhysicianNPI,  accountDTO.PhysicianPhone,
+                                                              accountDTO.PhysicianState,  accountDTO.PhysicianZip,  '');
+       
+       
+        if(RxEligiblityMap.get(system.label.sensorEligiblity) == system.label.Eligible
+           && RxEligiblityMap.get(system.label.readerEligiblity) == system.label.Eligible)
+        {
+            return true;
+        }
+        else{
+            return false;
+        }
+       
+       
+    }
+   
+    private static Account mapAccount( ADC_DTP_AccountDTO_Base.AccountWrapper accWrapper,string request)
+    {
+       
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+        Account acc = new Account();
+        /* if(accWrapper.type == 'Patient'){
+acc.RecordTypeid = getRecordType('Person Account').id;
+}
+if(accWrapper.type == 'Minor'){
+acc.RecordTypeid = getRecordType('Minor').id;
+}  */  
+        if(request.contains('type')){
+            acc.type = accWrapper.type;
+            acc.CustomerType__pc = accWrapper.type;
+        }
+        if(request.contains('primaryStreet') || request.contains('primaryStreet')){
+            acc.PersonMailingStreet = (!String.isBlank(accWrapper.primaryStreet) ? accWrapper.primaryStreet + ' ' :'') +
+                (!String.isBlank(accWrapper.primaryStreet1) ? accWrapper.primaryStreet1 :'');
+        }
+        if(request.contains('primaryCity')){
+            acc.PersonMailingCity = accWrapper.primaryCity;
+        }
+        if(request.contains('primaryStateProvince')){
+            acc.PersonMailingState = accWrapper.primaryStateProvince;
+        }
+        if(request.contains('primaryZipPostalCode') && !String.isBlank(accWrapper.primaryZipPostalCode)){
+            acc.PersonMailingPostalCode = accWrapper.primaryZipPostalCode;
+        }
+        if(request.contains('primaryCountry')){
+            acc.PersonMailingCountry= accWrapper.primaryCountry;
+        }
+        if(request.contains('firstName') && !String.isBlank(accWrapper.firstName)){
+            acc.firstName = accWrapper.firstName;
+        }
+        if(request.contains('middleName')){
+            acc.middleName = accWrapper.middleName;
+        }
+        if(request.contains('lastName') && !String.isBlank(accWrapper.lastName)){
+            acc.lastName = accWrapper.lastName;
+        }
+        if(request.contains('phone') && !String.isBlank(accWrapper.phone)){
+            acc.PersonMobilePhone = accWrapper.phone;
+        }
+        if(request.contains('email') && !String.isBlank(accWrapper.email)){
+            acc.PersonEmail = accWrapper.email;
+        }
+        if(request.contains('Gender') && !String.isBlank(accWrapper.Gender)){
+            acc.gender__pc = accWrapper.Gender;
+        }
+        if(request.contains('marketingOptIn')){
+            if(!String.isBlank(accWrapper.marketingOptIn)) acc.MarketingOptIn__pc = accWrapper.marketingOptIn;
+        }
+        if(request.contains('NumberOfTests')){
+            acc.NumberOfTests__pc = accWrapper.NumberOfTests;
+        }
+        if(request.contains('PreviousMeter') && !String.isBlank(accWrapper.PreviousMeter)){
+            acc.PreviousMeterCGMBrand__pc = accWrapper.PreviousMeter;
+        }
+        if(request.contains('PreferredContactMethod')){
+            acc.PreferredContactMethod__pc = accWrapper.PreferredContactMethod;
+        }
+        if(request.contains('SMSOptIn')){
+            acc.SMSOptIn__pc = accWrapper.SMSOptIn;
+        }
+        if(request.contains('RxRetrievalOptIn')){
+            acc.RxRetrievalOptIn__pc = accWrapper.RxRetrievalOptIn;
+        }
+        if(request.contains('insuranceType') && !String.isBlank(accWrapper.insuranceType)){
+            acc.InsuranceType__pc = accWrapper.insuranceType;
+        }
+        if(request.contains('InsurancesubType')){
+            if(accWrapper.InsurancesubType == 'Medicare' || accWrapper.InsurancesubType == 'Tricare'){
+                acc.InsuranceType__pc = 'Government';
+            }
+            else if((accWrapper.InsurancesubType).contains('Commercial')){
+                acc.InsuranceType__pc = 'Commercial/Employer-Provided/Private';
+            }
+            acc.InsuranceSubType__pc = accWrapper.InsurancesubType;
+        }
+        if(request.contains('OtherGovtInsuranceName')){
+            acc.OtherGovtInsuranceType__pc = accWrapper.OtherGovtInsuranceName;
+        }
+        if(request.contains('InsulinUse')){
+            acc.InsulinUse__pc = accWrapper.InsulinUse;
+        }
+        if(request.contains('DOB') && !String.isBlank(accWrapper.DOB)){
+            acc.PersonBirthdate = Date.valueOf(accWrapper.DOB);
+        }
+        if(request.contains('LeadSource')){
+            acc.PersonLeadSource = accWrapper.LeadSource;
+        }
+        if(request.contains('AccountOrigin')){
+            System.debug('accWrapper.AccountOrigin == '+ accWrapper.AccountOrigin);
+            acc.Account_Origin__pc = accWrapper.AccountOrigin;
+        }
+        //System.debug('acc.Account_Origin__pc == '+ acc.Account_Origin__pc);
+        if(request.contains('AcquisitionProgram'))
+        {
+            acc.AcquisitionProgram__c = (!String.isBlank(accWrapper.AcquisitionProgram))?(accWrapper.AcquisitionProgram) : system.label.ConsumerRelationsCenter;
+        }
+        //acc.AcquisitionDate__c = (!String.isBlank(accWrapper.AcquisitionDate))?Date.valueOf(accWrapper.AcquisitionDate) : null;
+        if(request.contains('EligiblitySelfCertification')){
+            acc.EligibilitySelfCertification__c = accWrapper.EligiblitySelfCertification;
+        }
+        if(request.contains('DexcomSerialNumber') && accWrapper.DexcomSerialNumber != null && accWrapper.DexcomSerialNumber != ''){
+            acc.DexcomSerialNumber__pc = accWrapper.DexcomSerialNumber;
+        }
+        System.debug('acc.DexcomSerialNumber__pc::'+acc.DexcomSerialNumber__pc);
+        if(request.contains('InsuranceCompanyName')){
+            acc.InsuranceCompanyName__pc = accWrapper.InsuranceCompanyName;
+        }
+        //HomeActivation
+        if(accWrapper.type == 'Minor'){
+            acc.RecordTypeId = ADC_DTP_Util_Account.getRecordTypeIDByDeveloperName(ADC_DTP_Util_Account.Minor_RECORDTYPE);
+        }
+        else{
+            acc.RecordTypeId = ADC_DTP_Util_Account.getRecordTypeIDByDeveloperName(ADC_DTP_Util_Account.PERSON_ACCOUNT_RECORDTYPE);
+        }
+        // acc.RecordTypeId = ADC_DTP_Util_Account.getRecordTypeIDByDeveloperName(ADC_DTP_Util_Account.PERSON_ACCOUNT_RECORDTYPE);
+        if(request.contains('AccountId') )
+        {
+            if(string.isNotBlank(accWrapper.AccountId))
+                acc.ADCUniqueID__c = accWrapper.AccountId;
+        }
+        system.debug('acc.ADCUniqueID__c = accWrapper.AccountId::'+acc.ADCUniqueID__c +'::'+ accWrapper.AccountId);
+        /*if(request.contains('AccountId') && accWrapper.ReferredById != 'null' && accWrapper.ReferredById != '' ){
+acc.Referred_By__c = accWrapper.ReferredById;
+}*/
+        //system.debug('accWrapper.readerSerialNumber== '+accWrapper.readerSerialNumber);
+        system.debug('request==='+request);
+        if(request.contains('TestingSupplierType'))
+        {
+            acc.TestingSupplierType__pc = accWrapper.TestingSupplierType;
+        }
+        if(request.containsIgnoreCase('readerSerialnumber') && accWrapper.readerSerialNumber != null && accWrapper.readerSerialNumber != ''){
+            acc.ReaderSerialNumber__pc = accWrapper.readerSerialNumber;
+        }
+        if(request.contains('OptInVersion'))
+        {
+            acc.OptInVersion__pc = (String.isBlank(accWrapper.OptInVersion)) ? System.Label.OptInVersionEmailOnly : accWrapper.OptInVersion;
+        }
+       
+        // For Home devivery consent 21/4/2020 start
+        if(request.contains('HomeDeliveryConsent')){
+            if(!String.isBlank(accWrapper.HomeDeliveryConsent)) acc.HomeDeliveryConsent__pc = accWrapper.HomeDeliveryConsent;
+        }
+        if(request.contains('ConsentDate')){
+            acc.Consent_Date__pc = (!String.isBlank(accWrapper.ConsentDate))? DateTime.valueOf(accWrapper.ConsentDate) : null;
+        }
+        if(request.contains('diabetesType') && !String.isBlank(accWrapper.diabetesType)){
+            acc.DiabetesType__pc = accWrapper.diabetesType;
+        }
+        if(request.contains('deliveryOption')){
+            acc.Delivery_Option__pc = (!String.isBlank(accWrapper.deliveryOption))? accWrapper.deliveryOption : null;
+        }
+        if(request.contains('homeActivationReferral')){
+            acc.Home_Activation_Referral__pc = (!String.isBlank(accWrapper.homeActivationReferral))? accWrapper.homeActivationReferral : null;
+        }
+        if(request.contains('partnerRedirect')){
+            acc.Partner_Redirect__pc = (!String.isBlank(accWrapper.partnerRedirect))? accWrapper.partnerRedirect : null;
+        }
+        //Commented out by Erich for MFS Optimization
+        /*if(request.contains('IOSUser')){
+acc.Are_you_IOS_user__pc = (!String.isBlank(accWrapper.IOSUser))? accWrapper.IOSUser : null;
+}*/
+        if(request.contains('homeActivationProgramStatus')){
+            if(!String.isBlank(accWrapper.homeActivationProgramStatus) && accWrapper.homeActivationProgramStatus == 'Enrolled'){
+                isHomeActivation = true;
+                acc.homeActivationStatus__c = accWrapper.homeActivationProgramStatus;
+            }          
+        }
+        // For Home devivery consent 21/4/2020 end
+        // CGM Profile Start
+        System.debug('accWrapper.DiabetesManagement'+accWrapper.DiabetesManagement);
+        System.debug('accWrapper.DiabetesManagementInsights'+accWrapper.DiabetesManagementInsights);
+        System.debug('accWrapper.ProductAnnouncements'+accWrapper.ProductAnnouncements);
+       
+        if(request.contains('DiabetesManagement') && !String.isBlank(accWrapper.DiabetesManagement)){
+            acc.Diabetes_Management__pc = accWrapper.DiabetesManagement;
+        }
+        if(request.contains('DiabetesManagementInsights') && !String.isBlank(accWrapper.DiabetesManagementInsights)){
+            acc.Diabetes_Management_Insights__pc = accWrapper.DiabetesManagementInsights;
+        }
+        if(request.contains('ProductAnnouncements') && !String.isBlank(accWrapper.ProductAnnouncements)){
+            acc.Product_Announcements__pc = accWrapper.ProductAnnouncements;
+        }
+        if(request.contains('DietExerciseGuidance') && !String.isBlank(accWrapper.DietExerciseGuidance)){
+            acc.Diet_Exercise_Guidance__pc = accWrapper.DietExerciseGuidance;
+        }
+        if(request.contains('DiabetesConfidence') && !String.isBlank(accWrapper.DiabetesConfidence)){
+            acc.Diabetes_Confidence__pc = accWrapper.DiabetesConfidence;
+        }
+        if(request.contains('FreeStyleLibreLinkappUsage') && !String.isBlank(accWrapper.FreeStyleLibreLinkappUsage)){
+            acc.FreeStyle_LibreLink_app_Usage__pc = accWrapper.FreeStyleLibreLinkappUsage;
+        }
+        // CGM Profile End
+        // Day 1 program Start
+        if(request.contains('FreeStyleDay1Program') && !String.isBlank(accWrapper.FreeStyleDay1Program)){
+            acc.FreeStyleDay1Program__pc = accWrapper.FreeStyleDay1Program;
+        }
+        if(request.contains('Day1ProgramConsent') && !String.isBlank(accWrapper.Day1ProgramConsent)){
+            acc.Day1ProgramConsent__pc = accWrapper.Day1ProgramConsent;
+        }
+        if(request.contains('Day1ProgramStatus') && !String.isBlank(accWrapper.Day1ProgramStatus)){
+            acc.Day1ProgramStatus__c = accWrapper.Day1ProgramStatus;
+        }
+        if(request.contains('FreeSensorOfferstatus') && !String.isBlank(accWrapper.FreeSensorOfferstatus)){
+            acc.FreeSensorOfferstatus__c = accWrapper.FreeSensorOfferstatus;
+        }
+        if(request.contains('Day1EmailCode') && !String.isBlank(accWrapper.Day1EmailCode)){
+            acc.Day1EmailCode__pc = accWrapper.Day1EmailCode;
+        }
+        if(request.contains('Day1ProgramEnrollmentSource') && !String.isBlank(accWrapper.Day1ProgramEnrollmentSource)){
+            acc.Day1ProgramEnrollmentSource__pc = accWrapper.Day1ProgramEnrollmentSource;
+        }
+        // Day 1 program End
+        // 7 May 2021 start
+        if(request.contains('physicianName') && !String.isBlank(accWrapper.physicianName)){
+            //acc.Physician_Name__pc = accWrapper.physicianName;
+        }
+        // 7 May 2021 end
+        System.debug('accWrapper.ProductInterested==>'+accWrapper.ProductInterested);
+        System.debug('request==>'+request);
+        // MFS program Start
+        if(request.contains('ProductInterested') && !String.isBlank(accWrapper.ProductInterested)){
+            acc.Product_Interested__c = accWrapper.ProductInterested;
+        }
+        if(request.contains('CaregiverFirstName') && !String.isBlank(accWrapper.CaregiverFirstName)){
+            acc.Caregiver_First_Name__c = accWrapper.CaregiverFirstName;
+        }
+        if(request.contains('CaregiverLastName') && !String.isBlank(accWrapper.CaregiverLastName)){
+            acc.Caregiver_Last_Name__c = accWrapper.CaregiverLastName;
+        }
+        if(request.contains('CaregiverAgeConsent') && !String.isBlank(accWrapper.CaregiverAgeConsent)){
+            acc.Caregiver_Age_Consent__c = accWrapper.CaregiverAgeConsent;
+        }
+        /*  if(request.contains('Telehealth') && !String.isBlank(accWrapper.Telehealth)){
+acc.Telehealth_Requested__c = accWrapper.Telehealth;
+}
+if(request.contains('TelehealthShareConsent') && accWrapper.TelehealthShareConsent != null){
+acc.Telehealth_Share_Consent__c = accWrapper.TelehealthShareConsent;
+} */
+       
+        // MFS program End
+        System.debug('request.::'+request.contains('PGSAuthorizedInfo'));
+        if(request.containsIgnoreCase('PGSAuthorizedInfo'))
+        {
+            System.debug('accWrapper.PGSAuthorizedInfo.::'+accWrapper.PGSAuthorizedInfo);
+            if(accWrapper.PGSAuthorizedInfo == 'Y') acc.PGSAuthorizedInfo__pc = true;
+            else
+                acc.PGSAuthorizedInfo__pc = false;
+           
+            system.debug('acc.PGSAuthorizedInfo__pc ::'+acc.PGSAuthorizedInfo__pc );
+        }
+       
+        if(request.contains('eventId'))
+        {
+            System.debug('accWrapper.eventId::'+String.isBlank(accWrapper.eventId)+ ' eventId === '+accWrapper.eventId);
+           
+            if(String.isNotBlank(accWrapper.eventId))
+            {
+                list<WebsiteEvent__c> listWebEvent = [SELECT Id, EventAddress__c, EventCity__c, EventState__c, EventZipcode__c, EventDate__c, EventTime__c FROM WebsiteEvent__c where id = :accWrapper.eventId];
+               
+                acc.WebsiteEvent__pc = listWebEvent[0].Id;acc.EventAddress__pc = listWebEvent[0].EventAddress__c+' '+listWebEvent[0].EventCity__c+' '+listWebEvent[0].EventState__c+' '+listWebEvent[0].EventZipcode__c;
+                acc.EventDate__pc =  listWebEvent[0].EventDate__c;acc.EventTime__pc = listWebEvent[0].EventTime__c;// acc.Eligibility_for_Marketo_Sync__pc = true;
+               
+                System.debug('acc::::'+acc);
+            }
+           
+        }
+       
+        return acc;  
+    }
+    @Testvisible
+    private static eCardFulfillmentRequest__c mapEcard(ADC_DTP_AccountDTO_Base.AccountWrapper accWrapper, Account acc)
+    {
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard11;
+        String ecard12;
+        String ecard13;
+        String ecard14;
+        String ecard15;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+        eCardFulfillmentRequest__c eCard = new eCardFulfillmentRequest__c();
+        string caller;
+        if(accWrapper.eCardType == system.label.eSavings){caller=system.label.eSaving;
+                                                         }else if(accWrapper.eCardType == system.label.eSample){
+                                                             caller=system.label.eSample;
+                                                         }else if(accWrapper.eCardType == system.label.eSavingseSampleWebsite){ caller=System.Label.eSavings_eSample;
+                                                                                                                              }else if(accWrapper.eCardType == System.Label.eFROeCard){ caller = System.Label.eFROCaseStatus;
+                                                                                                                                                                                      }
+        Id caseId = ADC_DTP_Util_Common.createCaseForRequest(System.Label.Feature_Request,acc.Id,caller);
+        eCard.Case__c = caseId;
+        eCard.Account__c = acc.Id;
+        eCard.MemberID__c = accWrapper.MemberID;
+        eCard.Group__c = accWrapper.GroupID;
+        eCard.BIN__c = accWrapper.Bin;
+        eCard.eCardType__c = accWrapper.eCardType;
+        if(accWrapper.eCardType == System.Label.BGM_eCard) eCard.RecordTypeid = getRecordType(System.Label.eCardFulfillmenteReplacement).id;
+        eCard.Status__c = accWrapper.eCardStatus;
+        system.debug('accWrapper.eCardStatus=== '+accWrapper.eCardStatus);
+        eCard.FulfillmentType__c = accWrapper.FulfillmentType;
+        system.debug('accWrapper.ExpirationDate=== '+accWrapper.ExpirationDate);
+        eCard.eCardExpirationDate__c = (!String.isBlank(accWrapper.ExpirationDate))? Date.valueOf(accWrapper.ExpirationDate) : null;
+        system.debug('eCard.eCardExpirationDate__c '+eCard.eCardExpirationDate__c);
+        eCard.eCardIssueDate__c = (!String.isBlank(accWrapper.IssueDate))?Date.valueOf(accWrapper.IssueDate) : null;
+        return eCard;
+    }
+   
+    public class RxRResponseWrapper
+    {
+        public Boolean DMLExceptionFlag;
+        public Rx_Request__c rxR;
+        public String DMLExceptionMsg;
+    }
+    @Testvisible
+    private static RxRResponseWrapper mapRxRequest (ADC_DTP_AccountDTO_Base.AccountWrapper accWrapper, Account acc)
+    {
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard11;
+        String ecard12;
+        String ecard13;
+        String ecard14;
+        String ecard15;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+       
+        RxRResponseWrapper rxRWrapper = new RxRResponseWrapper();
+        Rx_Request__c rxRequestRet = new Rx_Request__c();
+        list<Rx_Request__c> RxRList = new list<Rx_Request__c>();
+        pharmacy__c pharmacyRec = new pharmacy__c();
+        pharmacyRec.PharmacyCity__c = accWrapper.PharmacyCity;
+        pharmacyRec.PharmacyEmail__c = '';
+        pharmacyRec.name = accWrapper.PharmacyName;
+        pharmacyRec.PharmacyAddress__c = accWrapper.PharmacyAddress;
+        //pharmacyRec.id = '';
+        pharmacyRec.PharmacyPhoneNumber__c = '';
+        pharmacyRec.PharmacyState__c = accWrapper.PharmacyState;
+        pharmacyRec.PharmacyZip__c = accWrapper.PharmacyZip;
+        pharmacyRec.NPI__c =accWrapper.PharmacyNPI;
+        string preferredPharmacy = '';
+        string hcpEmail = '';
+        boolean isNewHcp = false;
+        string hcpPractice = system.label.UnknownHCPPractice;
+        string hcpStreet = accWrapper.PhysicianStreet;
+       
+        rxRWrapper = getRxRList(acc,  
+                                pharmacyRec,
+                                preferredPharmacy,
+                                accWrapper.PhysicianCity,
+                                hcpEmail,
+                                accWrapper.PhysicianFirstName,
+                                accWrapper.PhysicianLastName,
+                                accWrapper.PhysicianNPI,  
+                                accWrapper.PhysicianPhone,
+                                accWrapper.PhysicianState,
+                                accWrapper.PhysicianZip,
+                                isNewHcp,
+                                accWrapper.sensor,
+                                accWrapper.reader,
+                                accWrapper.RxProductOther,
+                                hcpPractice,
+                                hcpStreet,
+                                accWrapper.PhysicianFax);
+       
+        //rxRequestRet = RxRList[0];
+        return rxRWrapper;
+    }
+    @Testvisible
+    private static ADC_DTP_DTO_Base.AccountLookupDTOWrapper getAccountLookupDTOWrapper(Account acc)
+    {
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard11;
+        String ecard12;
+        String ecard13;
+        String ecard14;
+        String ecard15;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+        ADC_DTP_DTO_Base.AccountLookupDTOWrapper accResponseWrapper = new ADC_DTP_DTO_Base.AccountLookupDTOWrapper();
+        accResponseWrapper.firstName = acc.FirstName;
+        accResponseWrapper.middleName = acc.MiddleName;
+        accResponseWrapper.lastName = acc.LastName;
+        accResponseWrapper.phone = acc.PersonMobilePhone;
+        accResponseWrapper.email = acc.PersonEmail;
+        accResponseWrapper.primaryStreet = acc.PersonMailingStreet;
+        accResponseWrapper.primaryCity = acc.PersonMailingCity;
+        accResponseWrapper.primaryStateProvince = acc.PersonMailingState;
+        accResponseWrapper.primaryZipPostalCode = acc.PersonMailingPostalCode;
+        accResponseWrapper.primaryCountry = acc.PersonMailingCountry;
+        accResponseWrapper.AcquisitionProgram = acc.AcquisitionProgram__c;
+        accResponseWrapper.AcquisitionDate = String.valueOf(acc.AcquisitionDate__c);
+        accResponseWrapper.DexcomSerialNumber = acc.DexcomSerialNumber__pc;
+        accResponseWrapper.EligiblitySelfCertification = acc.EligibilitySelfCertification__c;
+        accResponseWrapper.AccountId = acc.ADCUniqueID__c;
+        accResponseWrapper.InsuranceCompanyName = acc.InsuranceCompanyName__pc;
+        accResponseWrapper.MarketingOptIn = acc.MarketingOptIn__pc;
+        accResponseWrapper.RxROptIn = acc.RxRetrievalOptIn__pc;
+        accResponseWrapper.TestingSupplierType = acc.TestingSupplierType__pc;
+        accResponseWrapper.homeActivationProgramStatus = acc.homeActivationStatus__c;
+       
+        //CGM
+        accResponseWrapper.DiabetesManagement = acc.Diabetes_Management__pc;
+        accResponseWrapper.DiabetesManagementInsights = acc.Diabetes_Management_Insights__pc;
+        accResponseWrapper.ProductAnnouncements = acc.Product_Announcements__pc;
+        accResponseWrapper.DietExerciseGuidance = acc.Diet_Exercise_Guidance__pc;
+        accResponseWrapper.DiabetesConfidence = acc.Diabetes_Confidence__pc;
+        accResponseWrapper.FreeStyleLibreLinkappUsage = acc.FreeStyle_LibreLink_app_Usage__pc;
+       
+        //Day 1
+        accResponseWrapper.FreeStyleDay1Program = acc.FreeStyleDay1Program__pc;
+        accResponseWrapper.Day1ProgramConsent = acc.Day1ProgramConsent__pc;
+        accResponseWrapper.Day1ProgramStatus = acc.Day1ProgramStatus__c;
+        accResponseWrapper.FreeSensorOfferstatus = acc.FreeSensorOfferstatus__c;
+        accResponseWrapper.Day1EmailCode = acc.Day1EmailCode__pc;
+        accResponseWrapper.Day1ProgramEnrollmentSource = acc.Day1ProgramEnrollmentSource__pc;
+        //Commented out by Erich for MFS Optimization
+        //accResponseWrapper.IOSUser = acc.Are_you_IOS_user__pc;
+       
+        //7 May 2021
+        //accResponseWrapper.physicianName = acc.Physician_Name__pc;
+       
+        // MFS Program
+        accResponseWrapper.ProductInterested = acc.Product_Interested__c;
+        accResponseWrapper.CaregiverFirstName = acc.Caregiver_First_Name__c;
+        accResponseWrapper.CaregiverLastName = acc.Caregiver_Last_Name__c;
+        accResponseWrapper.CaregiverAgeConsent = acc.Caregiver_Age_Consent__c;
+        //Added By Jagannath for steadyMD request.
+        //accResponseWrapper.Telehealth = acc.Telehealth_Requested__c;
+        // accResponseWrapper.TelehealthShareConsent = acc.Telehealth_Share_Consent__c;
+       
+        return accResponseWrapper;
+    }
+    @Testvisible
+    private static ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo getResponseAccountLookupECardInfo(eCardFulfillmentRequest__c ecard)
+    {
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+        ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo ResponseECardInfo = new ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo();
+        ResponseECardInfo.status = eCard.Status__c;
+        ResponseECardInfo.cardType = eCard.eCardType__c;
+        ResponseECardInfo.issueDate = String.valueOf(eCard.eCardIssueDate__c);
+        ResponseECardInfo.expirationDate = String.valueOf(eCard.eCardExpirationDate__c);
+        ResponseECardInfo.memberId = eCard.MemberID__c;
+        ResponseECardInfo.groupId = eCard.Group__c;
+        ResponseECardInfo.binNumber = eCard.BIN__c;
+        return ResponseECardInfo;
+    }
+   
+    @Testvisible
+    private static ADC_DTP_DTO_Base.ResponseAccountLookupRxRInfo getResponseAccountLookupRxRInfo(Rx_Request__c rxR)
+    {
+        ADC_DTP_DTO_Base.ResponseAccountLookupRxRInfo responseRxRInfo = new ADC_DTP_DTO_Base.ResponseAccountLookupRxRInfo();
+        responseRxRInfo.status = rxR.Status__c;
+        responseRxRInfo.statusDescription = rxR.RxRStatusDescription__c;
+        responseRxRInfo.rXReterivalId = rxR.Rx_Retrieval_ID__c;
+        responseRxRInfo.NumberOfSensors = String.valueOf(rxR.SensorQty__c);
+        responseRxRInfo.NumberOfReaders = String.valueOf(rxR.ReaderQty__c);
+        return responseRxRInfo;
+    }
+   
+    public static recordType getRecordType(String recTypeDevName)
+    {
+        recordType rt = new recordType();
+        rt = [SELECT Name, Id from RecordType WHERE DeveloperName = :recTypeDevName];
+        return rt;
+    }
+   
+    public static void createEcardTest(){
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard11;
+        String ecard12;
+        String ecard13;
+        String ecard14;
+        String ecard15;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+    }
+   
+    public static RxRResponseWrapper getRxRList(account acc, pharmacy__c pharmacy, string preferredPharmacy,
+                                                string hcpCity, string hcpEmail, string hcpFirstName, string hcpLastName, string hcpNPI, string hcpPhone,
+                                                string hcpState, string hcpZip,boolean isNewHcp, String sensor, String reader, String otherproduct, string hcpPractice, string hcpStreet,string hcpFax){
+                                                    ADC_Lib_DebugManager.push('Method :: getRxRList');
+                                                    RxRResponseWrapper rxRWrapper = new RxRResponseWrapper();
+                                                   
+                                                    String caller = System.Label.Rx;
+                                                    list<Rx_Request__c> RxRList = new list<Rx_Request__c>();
+                                                   
+                                                    Id caseId = ADC_DTP_Util_Common.createCaseForRequest(system.label.Feature_Request,acc.id,caller);
+                                                   
+                                                    //RxR for sensor
+                                                    if(!String.isBlank(sensor) && !(sensor).equalsIgnoreCase(system.label.RxNone)){
+                                                        Rx_Request__c rxRequest = new Rx_Request__c();
+                                                        rxRequest.Case__c = caseId;
+                                                        rxRequest.CustomerName__c = acc.id;
+                                                        rxRequest.City_PD__c = pharmacy.PharmacyCity__c;
+                                                        rxRequest.CityHCP__c = hcpCity;
+                                                        //rxRequest.DateofBirth__c = acc.PersonBirthdate;
+                                                        rxRequest.EmailHCP__c = hcpEmail;
+                                                        rxRequest.EmailPD__c = pharmacy.PharmacyEmail__c;
+                                                        rxRequest.NameHCP__c = hcpFirstName;
+                                                        rxRequest.HCPLastName__c = hcpLastName;
+                                                        rxRequest.NamePD__c = pharmacy.name;
+                                                        rxRequest.AddressLinePD1__c = pharmacy.PharmacyAddress__c;
+                                                        rxRequest.NPIHCP__c = hcpNPI;
+                                                        rxRequest.PharmacyID__c = pharmacy.id;
+                                                        //rxRequest.PhoneNumber__c = acc.phone;
+                                                        rxRequest.PhoneNumberHCP__c = hcpPhone;
+                                                        rxRequest.PhoneNumberPD__c = pharmacy.PharmacyPhoneNumber__c;
+                                                        rxRequest.PrescriptionSensor__c = sensor;
+                                                        rxRequest.PrescriptionReader__c = '';
+                                                        rxRequest.PrescriptionOtherProduct__c = '';
+                                                        if(preferredPharmacy != system.label.None) rxRequest.PreferredPharmacy__c = preferredPharmacy;
+                                                        rxRequest.StatePD__c = pharmacy.PharmacyState__c;
+                                                        rxRequest.StateHCP__c = hcpState;
+                                                        rxRequest.ZipPD__c = pharmacy.PharmacyZip__c;
+                                                        rxRequest.PharmacyNPI__c=pharmacy.NPI__c;
+                                                        rxRequest.ZipHCP__c = hcpZip;
+                                                        rxRequest.FaxHCP__c = hcpFax;
+                                                        //  rxRequest.HCPStreet__c =
+                                                        RxRList.add(rxRequest);
+                                                    }
+                                                    //if(isNewHcp) rxRequest.Is_New_HCP__c = isNewHcp;
+                                                    if(!String.isBlank(reader) && !(reader).equalsIgnoreCase(system.label.RxNone)){
+                                                        Rx_Request__c rxRequest = new Rx_Request__c();
+                                                        rxRequest.Case__c = caseId;
+                                                        rxRequest.CustomerName__c = acc.id;
+                                                        rxRequest.City_PD__c = pharmacy.PharmacyCity__c;
+                                                        rxRequest.CityHCP__c = hcpCity;
+                                                        //rxRequest.DateofBirth__c = acc.PersonBirthdate;
+                                                        rxRequest.EmailHCP__c = hcpEmail;
+                                                        rxRequest.EmailPD__c = pharmacy.PharmacyEmail__c;
+                                                        rxRequest.NameHCP__c = hcpFirstName;
+                                                        rxRequest.HCPLastName__c = hcpLastName;
+                                                        rxRequest.NamePD__c = pharmacy.name;
+                                                        rxRequest.AddressLinePD1__c = pharmacy.PharmacyAddress__c;
+                                                        rxRequest.NPIHCP__c = hcpNPI;
+                                                        rxRequest.PharmacyID__c = pharmacy.id;
+                                                        //rxRequest.PhoneNumber__c = acc.phone;
+                                                        rxRequest.PhoneNumberHCP__c = hcpPhone;
+                                                        rxRequest.PhoneNumberPD__c = pharmacy.PharmacyPhoneNumber__c;
+                                                        rxRequest.PrescriptionReader__c = reader;
+                                                        rxRequest.PrescriptionSensor__c = '';
+                                                        rxRequest.PrescriptionOtherProduct__c = '';
+                                                        if(preferredPharmacy != system.label.None) rxRequest.PreferredPharmacy__c = preferredPharmacy;
+                                                        rxRequest.StatePD__c = pharmacy.PharmacyState__c;
+                                                        rxRequest.StateHCP__c = hcpState;
+                                                        rxRequest.ZipPD__c = pharmacy.PharmacyZip__c;
+                                                        rxRequest.PharmacyNPI__c=pharmacy.NPI__c;
+                                                        rxRequest.ZipHCP__c = hcpZip;
+                                                        rxRequest.FaxHCP__c = hcpFax;
+                                                        RxRList.add(rxRequest);
+                                                    }
+                                                    if(!String.isBlank(otherproduct) && !(otherproduct).equalsIgnoreCase(system.label.RxNone)){
+                                                        Rx_Request__c rxRequest = new Rx_Request__c();
+                                                        rxRequest.Case__c = caseId;
+                                                        rxRequest.CustomerName__c = acc.id;
+                                                        rxRequest.City_PD__c = pharmacy.PharmacyCity__c;
+                                                        rxRequest.CityHCP__c = hcpCity;
+                                                        //rxRequest.DateofBirth__c = acc.PersonBirthdate;
+                                                        rxRequest.EmailHCP__c = hcpEmail;
+                                                        rxRequest.EmailPD__c = pharmacy.PharmacyEmail__c;
+                                                        rxRequest.NameHCP__c = hcpFirstName;
+                                                        rxRequest.HCPLastName__c = hcpLastName;
+                                                        rxRequest.NamePD__c = pharmacy.name;
+                                                        rxRequest.AddressLinePD1__c = pharmacy.PharmacyAddress__c;
+                                                        rxRequest.NPIHCP__c = hcpNPI;
+                                                        rxRequest.PharmacyID__c = pharmacy.id;
+                                                        //rxRequest.PhoneNumber__c = acc.phone;
+                                                        rxRequest.PhoneNumberHCP__c = hcpPhone;
+                                                        rxRequest.PhoneNumberPD__c = pharmacy.PharmacyPhoneNumber__c;
+                                                        rxRequest.PrescriptionReader__c = '';
+                                                        rxRequest.PrescriptionSensor__c = '';
+                                                        rxRequest.PrescriptionOtherProduct__c = otherproduct;
+                                                        if(acc.AcquisitionProgram__c== System.Label.AcquisitionProgramForBGMRxR) rxRequest.IsBGMRxR__c = true;
+                                                        if(preferredPharmacy != system.label.None) rxRequest.PreferredPharmacy__c = preferredPharmacy;
+                                                        rxRequest.StatePD__c = pharmacy.PharmacyState__c;
+                                                        rxRequest.StateHCP__c = hcpState;
+                                                        rxRequest.ZipPD__c = pharmacy.PharmacyZip__c;
+                                                        rxRequest.PharmacyNPI__c=pharmacy.NPI__c;
+                                                        rxRequest.ZipHCP__c = hcpZip;
+                                                        rxRequest.FaxHCP__c = hcpFax;
+                                                        RxRList.add(rxRequest);
+                                                    }
+                                                    if(RxRList.size()>0)
+                                                    {
+                                                        try{
+                                                            insert RxRList;
+                                                            rxRWrapper.DMLExceptionFlag = false;
+                                                            rxRWrapper.rxR = RxRList[0];
+                                                        }catch(Exception exc) {rxRWrapper.DMLExceptionFlag = true;rxRWrapper.rxR = null;rxRWrapper.DMLExceptionMsg = exc.getMessage();
+                                                                              }
+                                                    }
+                                                   
+                                                    system.debug('RxRList --' +RxRList);
+                                                    ADC_DTP_Util_Common.searchOrCreateBusinessAccOrContactForRx(hcpCity,hcpFirstName,hcpLastName,hcpState,hcpZip,hcpPractice,RxRList,hcpStreet);
+                                                    return rxRWrapper;
+                                                }
+    //Call ActivateCardApi to Trial Card Api side.
+    @future(callout=true)
+    public static void Activatecard(string eCardInsertListID,String programId,String insertedCardmemberID)
+    {    
+        String ecard1;
+        String ecard2;
+        String ecard3;
+        String ecard4;
+        String ecard5;
+        String ecard11;
+        String ecard12;
+        String ecard13;
+        String ecard14;
+        String ecard15;
+        String ecard6;
+        String ecard7;
+        String ecard8;
+        String ecard9;
+        String ecard10;
+       
+        try{
+            ADC_Lib_DebugManager.push('Method :: Activatecard ');
+           
+            ADC_DTP_EcardService token1 = new ADC_DTP_EcardService();
+            // System.debug('token1.getToken()==>'+token1.getToken('eFSO'));
+           
+            ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+            // System.debug('eCardKeyValueMap==>'+eCardKeyValueMap);
+            string  url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.ACTIVATE_CARD_URL).URL__c+programId;
+            // System.debug('url==>'+url);  
+            Http h = new Http();
+            HttpRequest req = new HttpRequest();
+            req.setMethod(ADC_DTP_WS_CommonLabel.POST);                
+            req.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION,'Bearer '+ token1.getToken('eFSO'));                
+            req.setHeader(System.label.content_type, 'application/json');
+            req.setHeader(System.Label.x_tc_userid,eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+            req.setEndpoint(url);
+            req.setbody('{"memberNumber": "'+insertedCardmemberID+'"}');
+            System.debug('req===>'+req);
+            System.debug('body==>'+req.getBody());
+            System.debug('endpoint==>'+req.getEndpoint());
+            System.debug('Header==>'+req.getHeader(System.Label.x_tc_userid));
+            HttpResponse res;
+            req.setTimeout(20000);
+            res = h.send(req);
+            System.debug('response==>'+res);
+            System.debug('res.getStatusCode()--' + res.getStatusCode());
+            System.debug('res.getBody()--' + res.getBody());
+            If(res.getStatusCode() != 200)
+            {
+                //Email message added by Lokesh requested by Erich - APR/29/2022
+                Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+                message.toAddresses = new String[] {string.valueof(System.label.ActivateCardStatusCodeEmilsRece)};
+                    message.subject = 'Something went wrong with eCard Activation';
+                message.plainTextBody = '  For the eFSO eCard Id : ' + eCardInsertListID + ' and the eFSO eCard MemeberId: ' +insertedCardmemberID + ' The following error message occurred : ' + res.getStatusCode();
+                Messaging.SingleEmailMessage[] messages = new List<Messaging.SingleEmailMessage> {message};
+                    Messaging.SendEmailResult[] results = Messaging.sendEmail(messages);
+            }
+        }catch(Exception ex){
+            ADC_Lib_DebugManager.debugException(ex);
+            //Email message added by Lokesh requested by Erich - May/9/2022
+            Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+            message.toAddresses = new String[] {string.valueof(System.label.ActivateCardStatusCodeEmilsRece)};
+                message.subject = 'Something went wrong with eCard Activation';
+            message.plainTextBody = '  For the eFSO eCard Id : ' + eCardInsertListID + ' and the eFSO eCard MemeberId: '
+                +insertedCardmemberID + '  For the eFSO eCard exception error message : ' + ex.getMessage();
+            Messaging.SingleEmailMessage[] messages = new List<Messaging.SingleEmailMessage> {message};
+                Messaging.SendEmailResult[] results = Messaging.sendEmail(messages);
+            String ecard101;
+            String ecard210;
+            String ecard310;
+            String ecard104;
+            String ecard510;
+            String ecard1110;
+            String ecard1210;
+            String ecard1310;
+            String ecard1410;
+            String ecard1510;
+            String ecard610;
+            String ecard710;
+            String ecard810;
+            String ecard910;
+            String ecard1010;
+        }
+    }
+}//END Class

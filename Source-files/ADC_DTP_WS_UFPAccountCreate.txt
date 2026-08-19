@@ -124,7 +124,8 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
         'primaryZipPostalCode', 'primaryCountry', 'PreviousMeter',
         'insuranceType', 'InsurancesubType', 'InsuranceCompanyName',
         'EligiblitySelfCertification', 'marketingOptIn', 'OptInVersion',
-        'Day1ProgramConsent', 'AcquisitionProgram', 'ProductInterested',
+        'Day1ProgramConsent', 'Day1ProgramStatus', 'Day1ProgramEnrollmentSource',
+        'AcquisitionProgram', 'ProductInterested',
         'CaregiverFirstName', 'CaregiverLastName', 'CaregiverAgeConsent',
         'DependentSelfCertification'
     };
@@ -407,6 +408,7 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
         if(fieldKey == 'freestylelibrelinkappusage') return accountRec.FreeStyle_LibreLink_app_Usage__pc;
         if(fieldKey == 'freestyleday1program') return accountRec.FreeStyleDay1Program__pc;
         if(fieldKey == 'day1programconsent') return accountRec.Day1ProgramConsent__pc;
+        if(fieldKey == 'day1programstatus') return accountRec.Day1ProgramStatus__c;
         if(fieldKey == 'day1emailcode') return accountRec.Day1EmailCode__pc;
         if(fieldKey == 'day1programenrollmentsource') return accountRec.Day1ProgramEnrollmentSource__pc;
         if(fieldKey == 'productinterested') return accountRec.Product_Interested__c;
@@ -670,7 +672,11 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
         }
     }
 
-    /** Processes Screen 2: saves Account/Lead and Enrollment progress, then evaluates eFSO only when applicable. */
+    /**
+     * Processes Screen 2: evaluates the latest submitted data before any eCard decision,
+     * then saves Account/Lead and Enrollment progress. Existing eCard details are returned,
+     * reissued, or newly created only when the current eligibility result is eligible.
+     */
     private static ADC_DTP_DTO_Base.ResponseAccountLookup processScreen2(
         ADC_DTP_AccountDTO_Base.AccountWrapper dto,
         Map<String, Object> payload
@@ -733,14 +739,15 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
             CardPlan cardPlan = getExistingReissuePlan(target.accountId);
             Boolean expiredFulfilledCard = isExpiredFulfilledEcard(cardPlan);
 
-            // This evaluator is shared with the Account Handler replacement so the
-            // in-memory preflight and the Account-trigger result cannot diverge.
-            // Passing a null prior Account for the expired-card path intentionally
-            // avoids the existing-card short-circuit and performs a fresh check.
+            // Evaluate the complete, latest Screen-2 submission before deciding
+            // whether an existing card can be returned. Do not pass the prior
+            // Account here: its Enrolled and Not Redeemed status is an issuance
+            // safeguard in the shared evaluator, but must not bypass fresh UFP
+            // eligibility for the website response.
             ADC_DTP_UFP_EFSOEligibilityService.Result eligibility =
                 ADC_DTP_UFP_EFSOEligibilityService.evaluate(
                     target.prospectiveAccount,
-                    expiredFulfilledCard ? null : target.priorAccount
+                    null
                 );
 
             // Reissue is automatic only for a true expired fulfilled eFSO card.
@@ -756,7 +763,11 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
                     // returned as an active voucher and must not be reissued.
                     cardPlan.success = false;
                 }else{
-                    cardPlan.returnExistingCard = true;
+                    // A valid existing card is returned only when the latest
+                    // Screen-2 data remains eligible. Otherwise the Account and
+                    // Enrollment still save below and the website receives 226
+                    // without eCard details or a TrialCard callout.
+                    cardPlan.returnExistingCard = eligibility.eligible;
                 }
             }
 
@@ -782,6 +793,11 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
                         MESSAGE_CREATE_ERROR, cardPlan.errorMessage);
                 }
             }
+
+            // The Account Handler intentionally skips the Day 1 date update for
+            // an Account that already has an eFSO card. Preserve the date here
+            // only after the latest UFP eligibility result confirms enrollment.
+            populateDay1ProgramConsentDate(target.prospectiveAccount, eligibility);
 
             Account savedAccount = persistScreen2Target(target, dto, payload, response);
             if(savedAccount == null) return response;
@@ -992,6 +1008,13 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
                 return null;
             }
             target.prospectiveAccount.Id = accountRec.Id;
+            // The conversion Account insert has consumed the existing insert guard.
+            // Restore that existing guard immediately before the one final Screen-2
+            // Account update so the original AccountHandler before/after-update
+            // automation processes the complete UFP answers.
+            if(target.convertToNewAccount){
+                ADC_DTP_AccountHandler.acntStopRecursionForInsert = false;
+            }
             if(!saveAccount(target.prospectiveAccount, response)) return null;
             return target.prospectiveAccount;
         }catch(Exception ex){
@@ -1492,6 +1515,7 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
             'UFP_Insulin_Usage__pc, ' +
             'AcquisitionProgram__c, AcquisitionDate__c, CustomerType__pc, Age__pc, ' +
             'Product_Interested__c, Day1ProgramStatus__c, Day1ProgramConsent__pc, ' +
+            'Day_1_Program_Consent_Date__c, ' +
             'FreeSensorOfferstatus__c, PersonMailingStreet, PersonMailingCity, ' +
             'PersonMailingState, PersonMailingPostalCode, PersonMailingCountry, BillingStreet, ' +
             'BillingCity, BillingState, BillingPostalCode, BillingCountry, ' +
@@ -1597,8 +1621,12 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
         }
         if(hasNonBlank(payload, 'Gender')) accountRec.Gender__pc = dto.Gender;
         if(hasNonBlank(payload, 'marketingOptIn')) accountRec.MarketingOptIn__pc = dto.marketingOptIn;
-        // SMS consent changes only when the website supplied a usable mobile number.
-        if(mobilePhoneSupplied && hasNonBlank(payload, 'SMSOptIn')) accountRec.SMSOptIn__pc = dto.SMSOptIn;
+        // Screen 2 is the source of SMS consent. Read the submitted JSON value
+        // case-insensitively so the website's smsOptIn field is saved exactly as sent.
+        String submittedSmsOptIn = getString(payload, 'SMSOptIn');
+        if(mobilePhoneSupplied && !String.isBlank(submittedSmsOptIn)){
+            accountRec.SMSOptIn__pc = submittedSmsOptIn;
+        }
         if(hasNonBlank(payload, 'PreferredContactMethod')) accountRec.PreferredContactMethod__pc = dto.PreferredContactMethod;
         if(hasNonBlank(payload, 'RxRetrievalOptIn')) accountRec.RxRetrievalOptIn__pc = dto.RxRetrievalOptIn;
         if(hasNonBlank(payload, 'NumberOfTests')) accountRec.NumberOfTests__pc = dto.NumberOfTests;
@@ -1725,6 +1753,29 @@ global with sharing class ADC_DTP_WS_UFPAccountCreate {
         // Keep the existing valid record type if a sandbox label has not been configured.
         // The established Account Handler will also apply these labels during Account DML.
         if(configuredRecordTypeId != null) accountRec.RecordTypeId = configuredRecordTypeId;
+    }
+
+    /**
+     * Stamps the first Day 1 consent only for a newly confirmed UFP enrollment.
+     * A pre-existing date is never changed.
+     */
+    private static void populateDay1ProgramConsentDate(
+        Account accountRec,
+        ADC_DTP_UFP_EFSOEligibilityService.Result eligibility
+    ){
+        if(accountRec == null || eligibility == null || !eligibility.eligible ||
+           accountRec.Day_1_Program_Consent_Date__c != null ||
+           accountRec.Day1ProgramStatus__c != System.Label.Enrolled ||
+           !isDay1OptedIn(accountRec.Day1ProgramConsent__pc)){
+            return;
+        }
+        accountRec.Day_1_Program_Consent_Date__c = System.now();
+    }
+
+    /** Accepts the configured and website spellings of an affirmative Day 1 consent. */
+    private static Boolean isDay1OptedIn(String consent){
+        if(String.isBlank(consent)) return false;
+        return consent.replace('-', '').replace(' ', '').toLowerCase() == 'optin';
     }
 
     /** Reads the existing Patient/Minor Person Account Record Type Id custom labels used by Account Handler. */

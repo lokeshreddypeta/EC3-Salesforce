@@ -1,0 +1,177 @@
+/**
+********************************************************************************
+Apex Class Name - ADC_DTP_Util_Lead
+Version - 1.0
+Created Date - Aug 23, 2017
+Function - Utility class for lead to handle of functionality related to lead
+           
+           
+Division - ADC_DTP
+
+Modification Log :
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team          Aug 23, 2017            Original Version
+*********************************************************************************
+*/
+public class ADC_DTP_Util_Lead
+{
+   
+    static{
+        ADC_Lib_DebugManager.push('Class :: ADC_DTP_Util_Lead');
+    }
+   
+    public static final String PERSON_ACCOUNT_RECORDTYPE = system.label.Person_Account;
+   
+    @InvocableMethod
+    public static void getAccount(list<Id> leadIdList) {
+        ADC_Lib_DebugManager.push('Method :: getAccount');
+        try{
+            DescribeSObjectResult describeResult = lead.getSObjectType().getDescribe();      
+            List<String> fieldNames = new List<String>( describeResult.fields.getMap().keySet() );      
+            String query =        ' SELECT ' +            String.join( fieldNames, ',' ) +        ' FROM ' +              describeResult.getName() +          ' WHERE ' +             ' id IN :leadIdList';      
+
+            list<Lead> leadList = new list<Lead>();
+            try{
+                leadList = Database.query( query );
+                System.debug('leadList>>' + leadList);
+            }catch(exception ex){
+               ADC_Lib_DebugManager.debugException(ex);
+               ADC_Lib_DebugManager.popAll();
+            }
+            for(Lead leadRec : leadList){
+                try{
+                    Account convertedAccrec = new account();
+                    convertedAccrec.Salutation = leadRec.Salutation;
+                    convertedAccrec.FirstName = leadRec.FirstName;
+                    convertedAccrec.LastName = leadRec.LastName;
+                    convertedAccrec.MiddleName = leadRec.MiddleName;
+                    convertedAccrec.Suffix = leadRec.Suffix;
+                    convertedAccrec.PersonMailingStreet = leadRec.PrimaryMailingStreet__c;
+                    convertedAccrec.PersonMailingcity = leadRec.PrimaryMailingcity__c;
+                    convertedAccrec.PersonMailingState = leadRec.PrimaryMailingState__c;
+                    convertedAccrec.PersonMailingpostalcode = leadRec.PrimaryMailingpostalcode__c;
+                    convertedAccrec.PersonMailingcountry = leadRec.PrimaryMailingcountry__c;
+                    convertedAccrec.DoNotContact__pc = leadRec.DoNotCall;
+                    convertedAccrec.PersonEmail = leadRec.Email;
+                    convertedAccrec.PersonHomePhone = leadRec.Phone;
+                    convertedAccrec.PersonMobilePhone = leadRec.MobilePhone;
+                    convertedAccrec.InsulinInjectionFrequency__pc = leadRec.InsulinInjectionFrequency__c;
+                    convertedAccrec.NumberOfTests__pc = leadRec.NumberOfTests__c;
+                    convertedAccrec.Account_Origin__pc   = leadRec.AccountOrigin__c;
+                    convertedAccrec.AcquisitionDate__c = leadRec.AcquisitionDate__c;
+                    convertedAccrec.AcquisitionProgram__c = leadRec.AcquisitionProgram__c;
+                    convertedAccrec.ADCUniqueID__c = leadRec.ADCUniqueID__c;
+                    convertedAccrec.AutoDialer__pc = leadRec.AutodialerOptout__c;
+                    convertedAccrec.OptInVersion__pc = 'Email Only';
+                    convertedAccrec.MarketingOptInHelpText2__c = system.label.MarketingOptinhelptext;
+                    System.debug(' convertedAccrec.AutoDialer__pc = leadRec.AutodialerOptout__c;'  +  convertedAccrec.AutoDialer__pc + '==='+ leadRec.AutodialerOptout__c);
+                    convertedAccrec.PersonBirthdate = leadRec.Birthdate__c;
+                    convertedAccrec.CGMHighValueCustomerpc__c = leadRec.CGMHighValueCustomer__c;
+                    convertedAccrec.CustomerDeclinedeSampleOffer__pc = leadRec.CustomerDeclinedeSampleOffer__c;
+                    convertedAccrec.CustomerDeclinedeSavingsOffer__pc = leadRec.CustomerDeclinedeSavingsOffer__c;
+                    convertedAccrec.CustomerDeclinedRxOffer__pc = leadRec.CustomerDeclinedRxROffer__c;
+                    convertedAccrec.CustomerType__pc = leadRec.CustomerType__c;
+                    //convertedAccrec.Rating = leadRec.Deleted__c;
+                    convertedAccrec.DexcomSerialNumber__pc = leadRec.DexcomSerialNumber__c;
+                    convertedAccrec.DiabetesProfile__c = leadRec.DiabetesProfile__c;
+                    convertedAccrec.DiabetesTreatment__pc = leadRec.DiabetesTreatment__c;
+                    convertedAccrec.DiabetesType__pc = leadRec.DiabetesType__c;
+                    convertedAccrec.EmailStatusDescription__c = leadRec.EmailVerificationStatus__c;
+                    convertedAccrec.eSampleEnrollmentStatus__c = leadRec.eSampleEnrollmentStatus__c;
+                    convertedAccrec.eSavingsEnrollmentStatus__c = leadRec.eSavingsEnrolmentStatus__c;
+                    convertedAccrec.Gender__pc = leadRec.Gender__c;
+                    convertedAccrec.InsulinSupplierCategory__pc = leadRec.InsulinSupplierCategory__c;
+                    convertedAccrec.InsulinSupplierName__pc = leadRec.InsulinSupplierName__c;
+                    convertedAccrec.SupplierType__pc = leadRec.InsulinSupplierType__c;
+                    convertedAccrec.InsulinUse__pc = leadRec.InsulinUse__c;
+                    convertedAccrec.InsuranceCompanyName__pc = leadRec.InsuranceCompanyName__c;
+                    convertedAccrec.InsuranceState__pc = leadRec.InsuranceState__c;
+                    convertedAccrec.InsuranceSubType__pc = leadRec.InsuranceSubType__c;
+                    convertedAccrec.InsuranceType__pc = leadRec.InsuranceType__c;
+                    convertedAccrec.AccountSource = leadRec.LeadSource;
+                    convertedAccrec.PersonLeadSource = leadRec.LeadSource;
+                    System.debug(' convertedAccrec.PersonLeadSource = leadRec.LeadSource;' +  convertedAccrec.PersonLeadSource + '===' + leadRec.LeadSource);
+                    //convertedAccrec.Rating = leadRec.LeadScore__c;
+                    if(leadRec.MarketingOptin__c != null && leadRec.MarketingOptin__c != '')
+                    {
+                        convertedAccrec.MarketingOptIn__pc = leadRec.MarketingOptin__c;
+                    }else
+                    {
+                        convertedAccrec.MarketingOptIn__pc = 'Opt-Out';
+                    }
+                    convertedAccrec.MarketingOptinChangeDate__pc = leadRec.MarketingOptInEffectiveDate__c;
+                    convertedAccrec.MarketoID__pc = leadRec.MarketoID__c;
+                    //convertedAccrec.Rating = leadRec.mkto001CreateDate__c;
+                    if(leadRec.PhoneOptIn__c != null && leadRec.PhoneOptIn__c != '') convertedAccrec.Phone_Opt__pc = leadRec.PhoneOptIn__c;
+                    else convertedAccrec.Phone_Opt__pc = 'Opt-Out';
+                    convertedAccrec.PreferredContactMethod__pc = leadRec.PreferredContactMethod__c;
+                    convertedAccrec.PreviousMeterCGMBrand__pc = leadRec.PreviousMeterCGMBrand__c;
+                    convertedAccrec.PromoCodeAssignmentReason__c = leadRec.PromoCodeAssignmentReason__c;
+                    convertedAccrec.PromoCodeType__c = leadRec.PromoCodeType__c;
+                    convertedAccrec.PumpUsage__c = leadRec.PumpUsage__c;
+                    convertedAccrec.Rating = leadRec.Rating__c;
+                    convertedAccrec.RxEnrollmentStatus__c = leadRec.RxREnrollmentStatus__c;
+                    convertedAccrec.PersonOtherCity = leadRec.SecondaryOtherCity__c;
+                    convertedAccrec.PersonOtherCountry = leadRec.SecondaryOtherCountry__c;
+                    convertedAccrec.PersonOtherPostalCode = leadRec.SecondaryOtherPostalCode__c;
+                    convertedAccrec.PersonOtherState = leadRec.SecondaryOtherState__c;
+                    convertedAccrec.PersonOtherStreet = leadRec.SecondaryOtherStreet__c;
+                    //convertedAccrec.Rating = leadRec.SFCreateDate__c;
+                    if(leadRec.SMSOptIn__c != null && leadRec.SMSOptIn__c != '') convertedAccrec.SMSOptIn__pc = leadRec.SMSOptIn__c;
+                    else convertedAccrec.SMSOptIn__pc = 'Opt-Out';
+                    convertedAccrec.SpecialInstructions__pc = leadRec.SpecialInstructionsDescription__c;
+                    convertedAccrec.TestingSupplierCategory__pc = leadRec.TestingSupplierCategory__c;
+                    convertedAccrec.TestingSupplierName__pc = leadRec.TestingSupplierName__c;
+                    convertedAccrec.TestingSupplierType__pc = leadRec.TestingSupplierType__c;
+                    //convertedAccrec.Type__pc = leadRec.Type__c;
+                    if(leadRec.RxRetrievalOptIn__c != null && leadRec.RxRetrievalOptIn__c != '') convertedAccrec.RxRetrievalOptIn__pc = leadRec.RxRetrievalOptIn__c;
+                    else convertedAccrec.RxRetrievalOptIn__pc = 'Opt-Out';
+                    insert convertedAccrec;
+
+                    system.debug(leadRec.id);
+
+                    Database.LeadConvert lc = new Database.LeadConvert();
+                    lc.setLeadId(leadRec.id);
+                    lc.setAccountId(convertedAccrec.id);
+                    lc.setDoNotCreateOpportunity(true);
+
+                    LeadStatus convertStatus = [SELECT Id, MasterLabel FROM LeadStatus WHERE IsConverted=true LIMIT 1];
+                    lc.setConvertedStatus(convertStatus.MasterLabel);
+
+                    Database.LeadConvertResult lcr = Database.convertLead(lc);
+                }catch(exception ex){
+                   ADC_Lib_DebugManager.debugException(ex);
+                   ADC_Lib_DebugManager.popAll();
+                }
+               
+            }
+        }catch(exception ex){
+           ADC_Lib_DebugManager.debugException(ex);
+           ADC_Lib_DebugManager.popAll();
+        }
+    }
+    public static Lead mapLead(ADC_DTP_AccountDTO_Base.AccountWrapper accountDTO){
+ 
+    Lead leadRec = new Lead();
+ 
+    leadRec.FirstName = accountDTO.firstName;
+    leadRec.LastName = accountDTO.lastName;
+    leadRec.Email = accountDTO.email;
+ 
+    // Required field
+    leadRec.Company = accountDTO.lastName;
+ 
+    return leadRec;
+}
+    public static Lead createLead(ADC_DTP_AccountDTO_Base.AccountWrapper accountDTO){
+ 
+    Lead leadRec = mapLead(accountDTO);
+ 
+    insert leadRec;
+ 
+    return leadRec;
+}
+}

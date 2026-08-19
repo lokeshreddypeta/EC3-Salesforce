@@ -1,0 +1,521 @@
+/**
+ * Regression tests for Universal Form REST routing and eFSO eligibility.
+ *
+ * Test-owned ProgramEligibilitySetting__c records keep eligibility coverage
+ * independent of production configuration. REST tests use the existing eFSO
+ * bypass acquisition program whenever a TrialCard callout is not the subject
+ * of the scenario.
+ */
+@IsTest
+private class ADC_DTP_WS_UFPAccountCreateTest {
+
+    @testSetup
+    static void createEligibilitySettings(){
+        List<ProgramEligibilitySetting__c> settings = new List<ProgramEligibilitySetting__c>{
+            new ProgramEligibilitySetting__c(
+                ProgramType__c = System.Label.FreeSensorOffer,
+                FieldName__c = 'MarketingOptIn__pc',
+                Operator__c = '=',
+                Value__c = 'Opt-In',
+                DataType__c = 'String'
+            ),
+            new ProgramEligibilitySetting__c(
+                ProgramType__c = System.Label.Day1,
+                FieldName__c = 'MarketingOptIn__pc',
+                Operator__c = '=',
+                Value__c = 'Opt-In',
+                DataType__c = 'String'
+            ),
+            new ProgramEligibilitySetting__c(
+                ProgramType__c = System.Label.FreeSensorOfferMinor,
+                FieldName__c = 'MarketingOptIn__pc',
+                Operator__c = '=',
+                Value__c = 'Opt-In',
+                DataType__c = 'String'
+            ),
+            new ProgramEligibilitySetting__c(
+                ProgramType__c = System.Label.Day1Minor,
+                FieldName__c = 'MarketingOptIn__pc',
+                Operator__c = '=',
+                Value__c = 'Opt-In',
+                DataType__c = 'String'
+            )
+        };
+        // Some EC3 environments use a text Name on this setting while others
+        // expose it as auto-number. Populate it only when it is createable.
+        Schema.SObjectField nameField = ProgramEligibilitySetting__c.SObjectType
+            .getDescribe().fields.getMap().get('Name');
+        if(nameField != null && nameField.getDescribe().isCreateable()){
+            for(Integer index = 0; index < settings.size(); index++){
+                settings[index].Name = 'UFP Test Eligibility ' + index;
+            }
+        }
+        insert settings;
+    }
+
+    @IsTest
+    static void eligibilityRejectsMissingAndSameProductData(){
+        ADC_DTP_UFP_EFSOEligibilityService.Result missingResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(new Account(), null);
+
+        System.assertEquals(false, missingResult.eligible);
+        System.assertEquals(System.Label.Unknown, missingResult.status);
+        System.assertEquals(false, missingResult.previousMeterProductConflict);
+
+        Account conflict = eligibleAccount();
+        conflict.PreviousMeterCGMBrand__pc = 'FreeStyle Libre 3 Plus system';
+        conflict.Product_Interested__c = 'FreeStyle Libre 3 Plus system';
+
+        ADC_DTP_UFP_EFSOEligibilityService.Result conflictResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(conflict, null);
+
+        System.assertEquals(false, conflictResult.eligible);
+        System.assertEquals(System.Label.Ineligible, conflictResult.status);
+        System.assertEquals(true, conflictResult.previousMeterProductConflict);
+    }
+
+    @IsTest
+    static void eligibilityHonorsCurrentDataAndExistingEnrollment(){
+        Account prospect = eligibleAccount();
+
+        ADC_DTP_UFP_EFSOEligibilityService.Result eligibleResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(prospect, null);
+
+        System.assertEquals(true, eligibleResult.eligible);
+        System.assertEquals(System.Label.EligibleAndNotOffered, eligibleResult.status);
+        System.assertEquals(System.Label.Enrolled, prospect.Day1ProgramStatus__c);
+
+        Account prior = new Account(
+            FreeSensorOfferstatus__c = System.Label.EnrolledandNotRedeemed
+        );
+        Account activeOfferProspect = eligibleAccount();
+        ADC_DTP_UFP_EFSOEligibilityService.Result activeOfferResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(activeOfferProspect, prior);
+
+        System.assertEquals(true, activeOfferResult.eligible);
+        System.assertEquals(System.Label.EnrolledandNotRedeemed, activeOfferResult.status);
+    }
+
+    @IsTest
+    static void eligibilityRejectsInvalidMinorAndUnsupportedProduct(){
+        Account minor = eligibleAccount();
+        minor.PersonBirthdate = Date.today().addYears(-10);
+        minor.CustomerType__pc = 'Minor';
+
+        ADC_DTP_UFP_EFSOEligibilityService.Result minorResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(minor, null);
+
+        System.assertEquals(false, minorResult.eligible);
+        System.assertEquals(System.Label.Ineligible, minorResult.status);
+
+        Account unsupportedProduct = eligibleAccount();
+        unsupportedProduct.Product_Interested__c = 'Unsupported product';
+
+        ADC_DTP_UFP_EFSOEligibilityService.Result unsupportedResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(unsupportedProduct, null);
+
+        System.assertEquals(false, unsupportedResult.eligible);
+        System.assertEquals(System.Label.Ineligible, unsupportedResult.status);
+    }
+
+    @IsTest
+    static void eligibilitySupportsCompleteMinorAndAdultCaregiverJourneys(){
+        Account minor = eligibleAccount();
+        minor.PersonBirthdate = Date.today().addYears(-10);
+        minor.CustomerType__pc = 'Minor';
+        minor.EligibilitySelfCertification__c = null;
+        minor.DependentSelfCertification__c = 'Yes';
+        minor.Caregiver_First_Name__c = 'Care';
+        minor.Caregiver_Last_Name__c = 'Giver';
+        minor.Caregiver_Age_Consent__c = 'Yes';
+
+        ADC_DTP_UFP_EFSOEligibilityService.Result minorResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(minor, null);
+        System.assertEquals(true, minorResult.eligible);
+        System.assertEquals(System.Label.Enrolled, minor.Day1ProgramStatus__c);
+
+        Account adultCareRecipient = eligibleAccount();
+        adultCareRecipient.EligibilitySelfCertification__c = null;
+        adultCareRecipient.DependentSelfCertification__c = 'Yes';
+        adultCareRecipient.Caregiver_First_Name__c = 'Care';
+        adultCareRecipient.Caregiver_Last_Name__c = 'Giver';
+        adultCareRecipient.Caregiver_Age_Consent__c = 'true';
+
+        ADC_DTP_UFP_EFSOEligibilityService.Result adultCareResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(adultCareRecipient, null);
+        System.assertEquals(true, adultCareResult.eligible);
+    }
+
+    @IsTest
+    static void eligibilityRequiresDayOneConsentAndMinimumAge(){
+        Account noDayOneConsent = eligibleAccount();
+        noDayOneConsent.Day1ProgramConsent__pc = 'Opt-Out';
+        ADC_DTP_UFP_EFSOEligibilityService.Result noConsentResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(noDayOneConsent, null);
+        System.assertEquals(false, noConsentResult.eligible);
+        System.assertEquals(System.Label.Ineligible, noConsentResult.status);
+
+        Account tooYoungAdult = eligibleAccount();
+        tooYoungAdult.PersonBirthdate = Date.today().addYears(-4);
+        ADC_DTP_UFP_EFSOEligibilityService.Result ageResult =
+            ADC_DTP_UFP_EFSOEligibilityService.evaluate(tooYoungAdult, null);
+        System.assertEquals(false, ageResult.eligible);
+        System.assertEquals(System.Label.Ineligible, ageResult.status);
+    }
+
+    @IsTest
+    static void accountHandlerProcessesOnePostConversionUpdateWithCompleteUfpData(){
+        User websiteIntegrationUser = createWebsiteIntegrationUser();
+        Id accountId;
+
+        System.runAs(websiteIntegrationUser){
+            List<RecordType> personRecordTypes = [
+                SELECT Id FROM RecordType
+                WHERE SObjectType = 'Account' AND IsPersonType = true
+                LIMIT 1
+            ];
+            System.assertEquals(false, personRecordTypes.isEmpty(),
+                'UFP requires an enabled Person Account Record Type.');
+
+            // Simulates the Account created from Screen 1 Lead data. Its insert
+            // has already consumed Account Handler's normal insert cycle.
+            Account convertedAccount = new Account(
+                RecordTypeId = personRecordTypes[0].Id,
+                FirstName = 'Ufp',
+                LastName = 'Conversion',
+                PersonEmail = 'ufp-conversion@example.test'
+            );
+            insert convertedAccount;
+            accountId = convertedAccount.Id;
+
+            Account finalScreenTwoAccount = [
+                SELECT Id, FirstName, LastName, PersonEmail, PersonBirthdate,
+                       CustomerType__pc, InsuranceType__pc, MarketingOptIn__pc,
+                       EligibilitySelfCertification__c, PreviousMeterCGMBrand__pc,
+                       Product_Interested__c, Day1ProgramConsent__pc,
+                       Day1ProgramStatus__c, OptInVersion__pc, PersonMailingState,
+                       PersonMailingPostalCode
+                FROM Account
+                WHERE Id = :accountId
+            ];
+            finalScreenTwoAccount.PersonBirthdate = Date.today().addYears(-30);
+            finalScreenTwoAccount.CustomerType__pc = 'Patient';
+            finalScreenTwoAccount.InsuranceType__pc =
+                'Commercial/Employer-Provided/Private';
+            finalScreenTwoAccount.MarketingOptIn__pc = 'Opt-In';
+            finalScreenTwoAccount.EligibilitySelfCertification__c = 'Yes';
+            finalScreenTwoAccount.PreviousMeterCGMBrand__pc =
+                'FreeStyle Libre 3 system';
+            finalScreenTwoAccount.Product_Interested__c =
+                'FreeStyle Libre 3 Plus system';
+            finalScreenTwoAccount.Day1ProgramConsent__pc = 'Opt-In';
+            finalScreenTwoAccount.OptInVersion__pc = 'Email Only';
+            finalScreenTwoAccount.PersonMailingState = 'CA';
+            finalScreenTwoAccount.PersonMailingPostalCode = '90001';
+
+            ADC_DTP_AccountHandler.acntStopRecursionForInsert = false;
+            update finalScreenTwoAccount;
+        }
+
+        Account persisted = [
+            SELECT Day1ProgramStatus__c, Day_1_Program_Consent_Date__c,
+                   MyFreeStyle_Program_Initial_Date__c,
+                   MyFreeStyle_Initial_Enrollment_Source__c
+            FROM Account
+            WHERE Id = :accountId
+        ];
+        System.assertEquals(System.Label.Enrolled, persisted.Day1ProgramStatus__c);
+        System.assertNotEquals(null, persisted.Day_1_Program_Consent_Date__c);
+        System.assertNotEquals(null, persisted.MyFreeStyle_Program_Initial_Date__c);
+    }
+
+    @IsTest
+    static void restEndpointReturnsRequiredFieldAndInvalidIdErrors(){
+        Map<String, Object> missingStage = callUfp(
+            '{"AcquisitionProgram":"MyFreeStyle Program","firstName":"Test",' +
+            '"lastName":"User","email":"missing-stage@example.test"}'
+        );
+        System.assertEquals('400', String.valueOf(missingStage.get('statusCode')));
+        System.assertEquals('Stage value is missing', String.valueOf(missingStage.get('statusMessage')));
+
+        Map<String, Object> invalidAccount = callUfp(
+            '{"AccountId":"not-a-salesforce-id","Stage":"MFS3",' +
+            '"AcquisitionProgram":"MyFreeStyle Program","diabetesType":"Type 2"}'
+        );
+        System.assertEquals('402', String.valueOf(invalidAccount.get('statusCode')));
+        System.assertEquals('Exception occurred while updating Account',
+            String.valueOf(invalidAccount.get('statusMessage')));
+    }
+
+    @IsTest
+    static void buildsScreenSpecificWebsiteResponses(){
+        ADC_DTP_DTO_Base.ResponseAccountLookup screenOneResponse =
+            new ADC_DTP_DTO_Base.ResponseAccountLookup();
+        screenOneResponse.SalesforceAccountID = '001000000000000AAA';
+        screenOneResponse.statusCode = '205';
+        screenOneResponse.statusMessage = 'Single Account Found';
+
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseScreen = 'SCREEN_1';
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseMinimal = false;
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseAccount = new Account(
+            PersonMobilePhone = '5551234567',
+            SMSOptIn__pc = 'Opt-Out'
+        );
+        ADC_DTP_WS_UFPAccountCreate.websiteResponsePayload = new Map<String, Object>();
+
+        Map<String, Object> screenOne =
+            ADC_DTP_WS_UFPAccountCreate.buildWebsiteResponse(screenOneResponse);
+        System.assertEquals('5551234567', screenOne.get('phone'));
+        System.assertEquals('Opt-Out', screenOne.get('SMSOptIn'));
+        System.assertEquals('205', screenOne.get('statusCode'));
+
+        ADC_DTP_DTO_Base.ResponseAccountLookup screenTwoResponse =
+            new ADC_DTP_DTO_Base.ResponseAccountLookup();
+        screenTwoResponse.SalesforceAccountID = '001000000000000AAA';
+        screenTwoResponse.Stage = 'MFS2';
+        screenTwoResponse.Reissued = 'false';
+        screenTwoResponse.statusCode = '217';
+        screenTwoResponse.statusMessage = 'Account Exists eCard created';
+        screenTwoResponse.eCard = new ADC_DTP_DTO_Base.ResponseAccountLookupECardInfo();
+        screenTwoResponse.eCard.memberId = 'MEMBER-1';
+        screenTwoResponse.eCard.groupId = 'GROUP-1';
+        screenTwoResponse.eCard.binNumber = 'BIN-1';
+
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseScreen = 'SCREEN_2';
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseAccount = eligibleAccount();
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseAccount.FreeSensorOfferstatus__c =
+            System.Label.EnrolledandNotRedeemed;
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseAccount.Day1ProgramStatus__c =
+            System.Label.Enrolled;
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseAccount.Day1ProgramEnrollmentSource__pc =
+            'Website';
+        ADC_DTP_WS_UFPAccountCreate.websiteResponsePayload = new Map<String, Object>{
+            'PreviousMeter' => 'FreeStyle Libre 3 system',
+            'insuranceType' => 'Commercial/Employer-Provided/Private',
+            'InsurancesubType' => null,
+            'statusCode' => 'website-value-must-not-be-echoed'
+        };
+
+        Map<String, Object> screenTwo =
+            ADC_DTP_WS_UFPAccountCreate.buildWebsiteResponse(screenTwoResponse);
+        System.assertEquals('FreeStyle Libre 3 system', screenTwo.get('PreviousMeter'));
+        System.assertEquals('Commercial/Employer-Provided/Private', screenTwo.get('insuranceType'));
+        System.assertEquals(null, screenTwo.get('InsurancesubType'));
+        System.assertEquals('217', screenTwo.get('statusCode'));
+        System.assertEquals(System.Label.Enrolled, screenTwo.get('Day1ProgramStatus'));
+        System.assertEquals('Website', screenTwo.get('Day1ProgramEnrollmentSource'));
+        System.assertEquals('MEMBER-1',
+            ((Map<String, Object>)screenTwo.get('eCard')).get('memberId'));
+
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseScreen = 'SCREEN_3';
+        ADC_DTP_WS_UFPAccountCreate.websiteResponseAccount = new Account(
+            DiabetesType__pc = 'Type 2',
+            UFP_Diabetes_Treatment__pc = 'Insulin'
+        );
+        ADC_DTP_WS_UFPAccountCreate.websiteResponsePayload = new Map<String, Object>();
+        screenTwoResponse.Stage = 'MFS3';
+
+        Map<String, Object> screenThree =
+            ADC_DTP_WS_UFPAccountCreate.buildWebsiteResponse(screenTwoResponse);
+        System.assertEquals('Type 2', screenThree.get('diabetesType'));
+        System.assertEquals('Insulin', screenThree.get('DiabetesTreatment'));
+        System.assertEquals('MFS3', screenThree.get('Stage'));
+    }
+
+    @IsTest
+    static void screenOneReturnsExistingContactAndMultipleMatchStatus(){
+        Account oneMatch = createPersonAccount('One', 'Match', 'one-match@example.test');
+        oneMatch.PersonMobilePhone = '5551234567';
+        oneMatch.SMSOptIn__pc = 'Opt-Out';
+        update oneMatch;
+
+        Map<String, Object> oneMatchResponse = callUfp(
+            '{"firstName":"One","lastName":"Match","email":"one-match@example.test",' +
+            '"AcquisitionProgram":"GSP Program","Stage":"GSP1"}'
+        );
+        System.assertEquals('205', String.valueOf(oneMatchResponse.get('statusCode')));
+        System.assertEquals(String.valueOf(oneMatch.Id),
+            String.valueOf(oneMatchResponse.get('SalesforceAccountID')));
+        System.assertEquals('5551234567', String.valueOf(oneMatchResponse.get('phone')));
+        System.assertEquals('Opt-Out', String.valueOf(oneMatchResponse.get('SMSOptIn')));
+
+        createPersonAccount('Multi', 'Match', 'multi-match@example.test');
+        createPersonAccount('Multi', 'Match', 'multi-match@example.test');
+        Map<String, Object> multipleMatchResponse = callUfp(
+            '{"firstName":"Multi","lastName":"Match","email":"multi-match@example.test",' +
+            '"AcquisitionProgram":"GSP Program","Stage":"GSP1"}'
+        );
+        System.assertEquals('206', String.valueOf(multipleMatchResponse.get('statusCode')));
+        System.assertEquals(false, multipleMatchResponse.containsKey('SalesforceAccountID'));
+    }
+
+    @IsTest
+    static void screenTwoBypassAndScreenThreePersistAccountAndEnrollment(){
+        User websiteIntegrationUser = createWebsiteIntegrationUser();
+        Id accountId;
+        Map<String, Object> bypassResponse;
+        Map<String, Object> screenThreeResponse;
+
+        // The production bypass is deliberately restricted to Website1. Running
+        // this sequence as that user proves the REST service saves data and
+        // progresses Enrollment without attempting a TrialCard callout.
+        System.runAs(websiteIntegrationUser){
+            Account accountRec = createPersonAccount('Screen', 'Flow', 'screen-flow@example.test');
+            accountId = accountRec.Id;
+            createEnrollment(accountRec.Id, 'GSP Program', 'GSP1');
+
+            bypassResponse = callUfp(
+                '{"AccountId":"' + accountRec.Id + '","Stage":"GSP2",' +
+                '"AcquisitionProgram":"GSP Program","DOB":"1980-01-01",' +
+                '"Gender":"Female"}'
+            );
+
+            createEnrollment(accountRec.Id, 'MyFreeStyle Program', 'MFS2');
+            screenThreeResponse = callUfp(
+                '{"AccountId":"' + accountRec.Id + '","Stage":"MFS3",' +
+                '"AcquisitionProgram":"MyFreeStyle Program","diabetesType":"Type 2",' +
+                '"DiabetesTreatment":"Insulin","DiabetesManagement":"CGM"}'
+            );
+        }
+
+        System.assertEquals('200', String.valueOf(bypassResponse.get('statusCode')));
+        System.assertEquals('GSP2', String.valueOf(bypassResponse.get('Stage')));
+        System.assertEquals(null, bypassResponse.get('eCard'));
+        System.assertEquals('200', String.valueOf(screenThreeResponse.get('statusCode')));
+        System.assertEquals('MFS3', String.valueOf(screenThreeResponse.get('Stage')));
+        System.assertEquals('Type 2', String.valueOf(screenThreeResponse.get('diabetesType')));
+
+        Account persisted = [
+            SELECT DiabetesType__pc, UFP_Diabetes_Treatment__pc, Diabetes_Management__pc
+            FROM Account WHERE Id = :accountId
+        ];
+        System.assertEquals('Type 2', persisted.DiabetesType__pc);
+        System.assertEquals('Insulin', persisted.UFP_Diabetes_Treatment__pc);
+        System.assertEquals('CGM', persisted.Diabetes_Management__pc);
+    }
+
+    @IsTest
+    static void latestIneligibleRequestNeverReturnsExistingFulfilledCard(){
+        Account accountRec = createPersonAccount('Card', 'Holder', 'card-holder@example.test');
+        accountRec.PersonBirthdate = Date.today().addYears(-30);
+        accountRec.Gender__pc = 'Female';
+        accountRec.CustomerType__pc = 'Patient';
+        accountRec.InsuranceType__pc = 'Commercial/Employer-Provided/Private';
+        accountRec.MarketingOptIn__pc = 'Opt-In';
+        accountRec.EligibilitySelfCertification__c = 'Yes';
+        accountRec.PreviousMeterCGMBrand__pc = 'FreeStyle Libre 3 system';
+        accountRec.Product_Interested__c = 'FreeStyle Libre 3 Plus system';
+        accountRec.Day1ProgramConsent__pc = 'Opt-In';
+        accountRec.FreeSensorOfferstatus__c = System.Label.EnrolledandNotRedeemed;
+        update accountRec;
+        createEnrollment(accountRec.Id, 'MyFreeStyle Program', 'MFS1');
+        insert new eCardFulfillmentRequest__c(
+            Account__c = accountRec.Id,
+            eCardType__c = 'eFSO',
+            Status__c = 'Fulfilled',
+            MemberID__c = 'MEMBER-TEST-1',
+            Group__c = 'GROUP-TEST-1',
+            BIN__c = 'BIN-TEST-1',
+            FulfillmentType__c = 'Email',
+            eCardIssueDate__c = Date.today().addDays(-1),
+            eCardExpirationDate__c = Date.today().addDays(30)
+        );
+
+        Map<String, Object> response = callUfp(
+            '{"AccountId":"' + accountRec.Id + '","Stage":"MFS2",' +
+            '"AcquisitionProgram":"MyFreeStyle Program","DOB":"1980-01-01",' +
+            '"Gender":"Female","insuranceType":"Commercial/Employer-Provided/Private",' +
+            '"marketingOptIn":"Opt-In","EligiblitySelfCertification":"Yes",' +
+            '"Day1ProgramConsent":"Opt-In",' +
+            '"PreviousMeter":"FreeStyle Libre 3 Plus system",' +
+            '"ProductInterested":"FreeStyle Libre 3 Plus system"}'
+        );
+
+        System.assertEquals('226', String.valueOf(response.get('statusCode')));
+        System.assertEquals(null, response.get('eCard'));
+        System.assertEquals(null, response.get('Reissued'));
+    }
+
+    private static Account eligibleAccount(){
+        return new Account(
+            LastName = 'Eligibility Test',
+            PersonBirthdate = Date.today().addYears(-30),
+            CustomerType__pc = 'Patient',
+            InsuranceType__pc = 'Commercial/Employer-Provided/Private',
+            MarketingOptIn__pc = 'Opt-In',
+            EligibilitySelfCertification__c = 'Yes',
+            PreviousMeterCGMBrand__pc = 'FreeStyle Libre 3 system',
+            Product_Interested__c = 'FreeStyle Libre 3 Plus system',
+            Day1ProgramConsent__pc = 'Opt-In',
+            OptInVersion__pc = 'Email Only',
+            PersonMailingState = 'CA',
+            PersonMailingPostalCode = '90001'
+        );
+    }
+
+    private static Account createPersonAccount(String firstName, String lastName, String email){
+        List<RecordType> personRecordTypes = [
+            SELECT Id FROM RecordType
+            WHERE SObjectType = 'Account' AND IsPersonType = true
+            LIMIT 1
+        ];
+        System.assertEquals(false, personRecordTypes.isEmpty(),
+            'UFP requires an enabled Person Account Record Type.');
+        Account accountRec = new Account(
+            RecordTypeId = personRecordTypes[0].Id,
+            FirstName = firstName,
+            LastName = lastName,
+            PersonEmail = email,
+            PersonBirthdate = Date.today().addYears(-30),
+            CustomerType__pc = 'Patient',
+            Gender__pc = 'Female',
+            MarketingOptIn__pc = 'Opt-In',
+            InsuranceType__pc = 'Commercial/Employer-Provided/Private'
+        );
+        insert accountRec;
+        return accountRec;
+    }
+
+    private static void createEnrollment(Id accountId, String acquisitionProgram, String stage){
+        insert new Enrollment__c(
+            Account__c = accountId,
+            Acquisition_Name__c = acquisitionProgram,
+            Stage__c = stage
+        );
+    }
+
+    /** Creates the named integration context required by the Website1-only bypass rule. */
+    private static User createWebsiteIntegrationUser(){
+        String uniqueToken = String.valueOf(DateTime.now().getTime());
+        User websiteUser = new User(
+            FirstName = 'Website1',
+            LastName = 'Integration',
+            Alias = 'webufp',
+            Email = 'website1.' + uniqueToken + '@example.test',
+            Username = 'website1.' + uniqueToken + '@example.test',
+            ProfileId = UserInfo.getProfileId(),
+            TimeZoneSidKey = 'America/Los_Angeles',
+            LocaleSidKey = 'en_US',
+            EmailEncodingKey = 'UTF-8',
+            LanguageLocaleKey = 'en_US'
+        );
+        insert websiteUser;
+        return websiteUser;
+    }
+
+    private static Map<String, Object> callUfp(String requestBody){
+        RestRequest request = new RestRequest();
+        request.requestUri = '/services/apexrest/api/UFPAccountCreate';
+        request.httpMethod = 'POST';
+        request.requestBody = Blob.valueOf(requestBody);
+        RestContext.request = request;
+        RestContext.response = new RestResponse();
+
+        ADC_DTP_WS_UFPAccountCreate.createAccount();
+
+        System.assertEquals(200, RestContext.response.statusCode);
+        return (Map<String, Object>)JSON.deserializeUntyped(
+            RestContext.response.responseBody.toString()
+        );
+    }
+}

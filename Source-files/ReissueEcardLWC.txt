@@ -1,0 +1,1336 @@
+public with sharing class ReissueEcardLWC {
+/**
+*@description: To re-issue ecard
+*@param: Id
+*@return: Map<String,String>
+**/
+
+
+
+    public static string terinateSetBodyTestClass;
+    public static Integer terinateSetStatusTestClass;
+    public static string terinateTestTokenTestClass;
+   
+   
+   
+   
+    @AuraEnabled(cacheable=false)  
+    public static Map<String, String> getReissueCard(Id cardId)
+    {
+        System.debug('cardId::'+cardId);
+        ADC_Lib_DebugManager.push('Method :: getReissueCard');
+        Map<String, String> reIsuedCardDetails = new Map<String, String>();
+        ADC_DTP_DTO_eCardBase.model modelObj = new ADC_DTP_DTO_eCardBase.model();
+        List<eCardFulfillmentRequest__c> eCardUpdateList = new List<eCardFulfillmentRequest__c>();
+        List<eCardFulfillmentRequest__c> eCardInsertList = new List<eCardFulfillmentRequest__c>();
+       
+        List<Account> listOfAccountToUpdate = new List<Account>();
+       
+         try
+         {
+            RecordType CaseRecType = [SELECT Id,DeveloperName,Name,SobjectType FROM RecordType
+                                      WHERE DeveloperName=:System.Label.LibreCustomerCaseRecordType];
+            // added Account__r.Product_Type__pc, ReaderID__c, SensorNDCID__c
+            eCardFulfillmentRequest__c ecard = [SELECT id,name,Account__c,Account__r.Rating,Account__r.Product_Interested__c,Account__r.Product_Type__pc,BIN__c,Case__c,CountOfRedemptions__c,
+                                                eCardExpirationDate__c,IsMemberIdFromStash__c,Program_Code__c,IsReIssued__c,eCardOverrideDescription__c,
+                                                eCardIssueDate__c,eCardOverrideReason__c,eCardType__c,ParentECard__c,eSavingCardType__c,
+                                                eCardTypeDescription__c,FraudOverrideJustification__c,ReissueCount__c,
+                                                FulfillmentType__c,Group__c,MemberID__c,Status__c, Card_Program_Code__c,Dependent__c,
+                                                eCardOverrideApproverName__c, eCardOverrideApproverTiltle__c,eCardAccountStatus__c,ReaderNDCID__c,SensorNDCID__c
+                                                FROM eCardFulfillmentRequest__c WHERE id=:cardId];
+            if(ecard.Account__r.Product_Type__pc == 'FSL 2')
+            {
+                ecard.ReaderNDCID__c = '57599-0803-00';
+            }
+            string userRoleID=UserInfo.getUserRoleId();
+            list<UserRole> loggedinUserRole = new list<UserRole>();
+            if(userRoleID != null && userRoleID != '')
+            {
+                loggedinUserRole = [select Id,name,DeveloperName from UserRole where id=:userRoleID];
+            }            
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String, Values__c> customSettingValuesMap = new Map<String, Values__c>();
+            customSettingValuesMap=customSetting.getValues();
+           // Date eSavingsExpDate = Date.ValueOf(System.label.eSavingsExpDate);
+            String eCardExpirationNewDays = (String)customSettingValuesMap.get(System.Label.eCardExpirationNewDays).Value__c;
+            String eSampleIssueDateExpDateDifferenceEligiblity =
+                (String)customSettingValuesMap.get(System.Label.IssueDateExpDateESampleReIssue_Months).Value__c;
+            String configurableMonthsExpiration = (String)customSettingValuesMap.get(System.Label.configurableMonthsExpiration).value__c;            
+            Map<String, LibreProgramStatus__c> LibreProgram = customSetting.getLibreProgramSetting();
+            //Map<String,FraudCheckParamsListSetting__c> fraudCheckParams = customSetting.getFraudCheckParams();
+            Map<String,Values__c> valuesMap = customSetting.getValues();            
+            Account acc = [SELECT rating, MarketingOptIn__pc, Id,MarketingOptInChk__pc,FreeSensorOfferstatus__c,Day1EmailCode__pc,PersonMailingState FROM Account WHERE Id=:ecard.Account__c];
+            /*            if(acc.rating == System.label.AccountRatingGoodStanding && ecard.ReissueCount__c >= (fraudCheckParams.get(System.Label.ReissueAttemptsForFraudQueueEscalation).ReissueAttempts__c) - 1)
+{
+ecard.ReissueCount__c = 0;
+update ecard;
+}    
+*/  
+            String Day1emailcode = Day1EmailCodeEligibility(acc.Day1EmailCode__pc,acc.PersonMailingState);
+            if(ecard!=null)
+            {
+                listOfAccountToUpdate.add(new Account(Id=acc.Id,Day1EmailCode__pc=Day1emailcode));
+               
+                // Re-issue attempt on eSavings eCard
+                if(ecard.eCardType__c == system.label.eSaving)
+                {
+                    // Added for not re-issueing eCard if terminated or Redeemed===== Production Log -- L-00253
+                    if(ecard != null && ecard.Status__c != system.label.TerminatedeCard){
+                    //if card has not been re-issued earlier
+                    if(!ecard.IsReIssued__c
+                       && acc.MarketingOptIn__pc == System.Label.Opt_In
+                       && LibreProgram.get(System.Label.eSaving).isActive__c)
+                    {
+                        eCardFulfillmentRequest__c newECard = ecard.clone(false, false, false, false);
+                        newECard.eCardIssueDate__c=system.today();
+                        newECard.eCardExpirationDate__c=Date.parse(System.label.ReissueEsavingsExpDate);//date.newInstance(2023,12,31);//system.today().AddDays(Integer.valueOf(eCardExpirationNewDays));
+                        newECard.IsReIssued__c = false;
+                        newECard.ParentECard__c = ecard.Name;
+                        newECard.ReissueCount__c = 1;
+                        newECard.eSavingCardType__c=ecard.eSavingCardType__c;
+                        newECard.SensorNDCID__c=ecard.SensorNDCID__c;
+                        String caller = System.Label.eSaving_Reissue;
+                       // Id caseId = ADC_DTP_Util_Common.createCaseForRequest(System.Label.Feature_Request,ecard.Account__c,caller);
+                      //  newEcard.Case__c = caseId;
+                        eCardInsertList.add(newECard);
+                        ecard.IsReIssued__c = true;
+                        ecard.ReissueCount__c = 1;
+                     //   ecard.case__c = caseId;
+                       update ecard;
+                        eCardUpdateList.add(eCard);
+                       
+                        reIsuedCardDetails.put(system.label.cardType,system.label.eSaving);
+                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                        if(!listOfAccountToUpdate.isEmpty()){
+                            update listOfAccountToUpdate;
+                        }
+                    }
+                    // if the card has been already re-issued
+                    else        
+                    {
+                        reIsuedCardDetails.put(system.label.cardType,system.label.eSaving);
+                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                    }
+                    }else if(ecard.Status__c == system.label.TerminatedeCard){ // Added for not re-issueing eCard if terminated
+                          reIsuedCardDetails.put('Error',system.label.TerminatedCardmessage);
+                          return reIsuedCardDetails;
+                    }
+                    /* else if(ecard.Status__c == system.label.Redeemed){ // Added for not re-issueing eCard if Redeemed Production Log -- L-00253
+                          reIsuedCardDetails.put('Error',system.label.RedeemedCardmessage);
+                          return reIsuedCardDetails;    
+                    } */
+                }                
+                else if(ecard.eCardType__c == 'eFSO')
+                {
+                    // Added for not re-issueing eCard if terminated or Redeemed===== Production Log -- L-00253
+                    if(ecard != null && ecard.Status__c != system.label.TerminatedeCard) // && ecard.Status__c != system.label.Redeemed -- Change Request
+                    {
+                    //if card has not been re-issued earlier
+                    if(!ecard.IsReIssued__c
+                      // && acc.MarketingOptIn__pc == System.Label.Opt_In
+                       && LibreProgram.get(System.Label.FreeSensorOffer).isActive__c)
+                    {
+                        eCardFulfillmentRequest__c newECard = ecard.clone(false, false, false, false);
+                        System.debug('newECard==>'+newECard);
+                        if(userinfo.getFirstName() == 'Website1' && userinfo.getLastName() == 'Integration')
+                        {
+                          newECard.Status__c = system.label.Fulfilled;  
+                        }
+                        if(ecard.Status__c == system.label.Redeemed)
+                        {
+                            newECard.Status__c = system.label.Redeemed;
+                        }
+                        system.debug('newECard::'+newECard.Status__c);
+                        newECard.eCardIssueDate__c=system.today();
+                        newECard.eCardExpirationDate__c= System.today().addDays(60);
+                        newECard.IsReIssued__c = false;
+                        newECard.ParentECard__c = ecard.Name;
+                        newECard.ReissueCount__c = 1;
+                        newECard.eSavingCardType__c=ecard.eSavingCardType__c;
+                        newECard.SensorNDCID__c=ecard.SensorNDCID__c;
+                        String caller = System.Label.eFSO_Reissue;
+                       // Id caseId = ADC_DTP_Util_Common.createCaseForRequest(System.Label.Feature_Request,ecard.Account__c,caller);
+                       // newEcard.Case__c = caseId;
+                        if(ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 14 day system' ||
+                           ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 2 Plus system' ||
+                           ecard.Account__r.Product_Interested__c == 'FSL2 Plus' ||
+                           ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 3 system' ||
+                           ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 2 system'){
+                            eCardInsertList.clear();
+                        }else{
+                            eCardInsertList.add(newECard);
+                            ecard.IsReIssued__c = true;
+                            ecard.ReissueCount__c = 1;
+                          //  ecard.case__c = caseId;
+                            update ecard;
+                            eCardUpdateList.add(eCard);
+                        }
+                         
+                       
+                       
+                        System.debug('ecard.Account__r.Product_Interested__c==>'+ecard.Account__r.Product_Interested__c);
+                        System.debug('card is being added ' +eCard);
+                        if(ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 14 day system' ||
+                           ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 2 Plus system' ||
+                           ecard.Account__r.Product_Interested__c == 'FSL2 Plus' ||
+                           ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 3 system' ||
+                           ecard.Account__r.Product_Interested__c == 'FreeStyle Libre 2 system'){
+                           
+                            reIsuedCardDetails.put(system.label.cardType,'eFSO');
+                            reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                            reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                            reIsuedCardDetails.put(system.label.newCardID,System.Label.NA);
+                            reIsuedCardDetails.put(System.Label.ReissueMessage, System.label.eFSOreissuemessage);
+                        }else{
+                            reIsuedCardDetails.put(system.label.cardType,'eFSO');
+                            reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                            reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                            reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                            reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                        }
+                        if(!listOfAccountToUpdate.isEmpty()){
+                            update listOfAccountToUpdate;
+                        }
+                       
+                       
+                    }
+                    // if the card has been already re-issued
+                                           
+                    else        
+                    {
+                        reIsuedCardDetails.put(system.label.cardType,'eFSO');
+                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                        reIsuedCardDetails.put('IsRedeemed', 'NotShowvoucherRedeemed');
+                    }
+                    }else if(ecard.Status__c == system.label.TerminatedeCard){ // Added for not re-issueing eCard if terminated
+                          reIsuedCardDetails.put('Error',system.label.TerminatedCardmessage);
+                          return reIsuedCardDetails;
+                    }
+                }
+                // Reissue attempt on eSample
+               /* else if(ecard.eCardType__c == system.label.eSample)
+                {
+                    // Added for not re-issueing eCard if terminated or Redeemed===== Production Log -- L-00253
+                    if(ecard != null && ecard.Status__c != system.label.TerminatedeCard && ecard.Status__c != system.label.Redeemed){
+                    if(!ecard.IsReIssued__c
+                       && acc.MarketingOptIn__pc == System.Label.Opt_In
+                       && LibreProgram.get(System.Label.eSample).isActive__c)
+                    {
+                        System.debug('------ ecard.ReissueCount__c ' + ecard.ReissueCount__c);
+                        eCardFulfillmentRequest__c newEcard = new eCardFulfillmentRequest__c();
+                        if(acc.rating == System.label.AccountRatingGoodStanding)
+                        {
+                            if(ecard.CountOfRedemptions__c == 0
+                               && ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.Tier1ReissueCount).Value__c))
+                            {
+                                newEcard = createESample(ecard);
+                                if(newEcard.MemberID__c != null)
+                                {
+                                    //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                    ecard.IsReIssued__c = true;
+                                    //update ecard;
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                    reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                }
+                               
+                            }
+                            else if(acc.rating == System.label.AccountRatingGoodStanding
+                                    && ecard.CountOfRedemptions__c == 0
+                                    && ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.PoorStandingCount).Value__c))
+                            {
+                                System.debug('1   ReissueCount__c < FraudCount');
+                                if(loggedinUserRole.size()>0 && (loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName ||
+                                                                 loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager))
+                                {
+                                    newEcard = createESample(ecard);
+                                    if(newEcard.MemberID__c != null)
+                                    {
+                                        //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                        ecard.IsReIssued__c = true;
+                                        //update ecard;
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                }                              
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                {
+                                    acc.Rating = System.Label.Inpoorstanding;
+                                    update acc;
+                                    ecard.FraudOverrideJustification__c = System.Label.FraudJustificationForRissue;
+                                    String escalatedTo = ActionForMultipleReissue(ecard, System.Label.Tier2Queue);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    System.debug('2=====');
+                                }
+                               
+                            }
+                            else if(acc.rating == System.label.AccountRatingGoodStanding
+                                    && ecard.CountOfRedemptions__c == 0
+                                    && ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.FraudCount).Value__c))
+                            {
+                                if(loggedinUserRole.size()>0 && (loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName ||
+                                                                 loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager))
+                                {
+                                    newEcard = createESample(ecard);
+                                    if(newEcard.MemberID__c != null)
+                                    {
+                                        //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                        ecard.IsReIssued__c = true;
+                                        //update ecard;
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                }
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                {
+                                    acc.Rating = System.Label.Fraud;
+                                    update acc;
+                                    ecard.FraudOverrideJustification__c = System.Label.FraudJustificationForRissue;
+                                    String escalatedTo = ActionForMultipleReissue(ecard, System.Label.FraudQueue);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    System.debug('3=====');
+                                }
+                                else
+                                {
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.label.NA);
+                                }
+                               
+                            }
+                            else if(acc.rating == System.label.AccountRatingGoodStanding)
+                            {
+                                if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                {
+                                    String escalatedTo = ActionForMultipleReissue(ecard, System.Label.FraudQueue);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                }
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName)
+                                {
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.MaximumReissuLimitReachedForTier2);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                }
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager)
+                                {
+                                    newEcard = createESample(ecard);
+                                    if(newEcard.MemberID__c != null)
+                                    {
+                                        //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                        ecard.IsReIssued__c = true;
+                                        //update ecard;
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                }
+                                else
+                                {
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                }
+                               
+                            }
+                            ecard.ReissueCount__c = ecard.ReissueCount__c + 1;
+                            eCardUpdateList.add(eCard);
+                            eCardInsertList.add(newECard);
+                            //update ecard;
+                        }  
+                        else
+                        {
+                            reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                            reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                            reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                            reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                            reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.ReissueFailMsgForAccountRating);                      
+                        }
+                       
+                    }else{
+                        reIsuedCardDetails.put(system.label.cardType,system.label.eSample);
+                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.label.NA);
+                    }
+                    }else if(ecard.Status__c != null && ecard.Status__c == system.label.TerminatedeCard){ // Added for not re-issueing eCard if terminated
+                        reIsuedCardDetails.put('Error',system.label.TerminatedCardmessage);
+                        return reIsuedCardDetails;
+                    }else if(ecard.Status__c != null && ecard.Status__c == system.label.Redeemed){ // Added for not re-issueing eCard if Redeemed Production Log -- L-00253
+                        reIsuedCardDetails.put('Error',system.label.RedeemedCardmessage);
+                        return reIsuedCardDetails;
+                    }
+                }*/
+                //Reissue attempt on 14 Day eCard reIssue
+                else if(ecard.eCardType__c == system.label.eFROeCard)
+                {  
+                    // Added for not re-issueing eCard if terminated or Redeemed===== Production Log -- L-00253
+                    if(ecard.status__c != null && ecard.Status__c != system.label.TerminatedeCard && ecard.Status__c != system.label.Redeemed)
+                    {
+                        system.debug('ecard.eCardType__c===== '+ecard.eCardType__c);
+                        system.debug('ecard.IsReIssued__c==== '+ecard.IsReIssued__c);
+                        if(!ecard.IsReIssued__c
+                           && (ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser() || (ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser() == FALSE && acc.MarketingOptIn__pc == System.Label.Opt_In))
+                           && LibreProgram.get(System.Label.eFROeCard).isActive__c)
+                        {    
+                        System.debug('------ ecard.ReissueCount__c ' + ecard.ReissueCount__c);
+                        eCardFulfillmentRequest__c newEcard = new eCardFulfillmentRequest__c();
+                        if(acc.rating == System.label.AccountRatingGoodStanding)
+                        {
+                            system.debug('Here1');
+                            if(ecard.CountOfRedemptions__c == 0
+                               && ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.Tier1ReissueCount).Value__c))
+                            {
+                              system.debug('Here2Ecard' + ecard.MemberID__c);
+                                newEcard = createESample(ecard);
+                                system.debug(LOGGINGLEVEL.ERROR,'Here2newEcard' + createESample(ecard).MemberID__c);
+                                system.debug('Here2newEcard' + newEcard.MemberID__c);
+                                if(newEcard.MemberID__c != null)
+                                {
+                                  system.debug('Here3');
+                                    //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                    ecard.IsReIssued__c = true;
+                                    //update ecard;
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                    reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                }
+                               
+                            }
+                            else if(acc.rating == System.label.AccountRatingGoodStanding
+                                    && ecard.CountOfRedemptions__c == 0
+                                    && ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.PoorStandingCount).Value__c))
+                            {
+                                System.debug('ecard.ReissueCount__c===='+ecard.ReissueCount__c);
+                                if(loggedinUserRole.size()>0 && (loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName ||
+                                                                 loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager))
+                                {
+                                  system.debug('Test=====123');
+                                    newEcard = createESample(ecard);
+                                    if(newEcard.MemberID__c != null)
+                                    {
+                                        //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                        ecard.IsReIssued__c = true;
+                                        //update ecard;
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                }
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                {
+                                    acc.Rating = System.Label.Inpoorstanding;
+                                    update acc;
+                                    ecard.FraudOverrideJustification__c = System.Label.FraudJustificationForRissue;
+                                    String escalatedTo = ActionForMultipleReissue(ecard, System.Label.Tier2Queue);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    System.debug('2=====');
+                                }
+                               
+                            }
+                            else if(acc.rating == System.label.AccountRatingGoodStanding
+                                    && ecard.CountOfRedemptions__c == 0
+                                    && ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.FraudCount).Value__c))
+                            {
+                              system.debug('Here4');
+                                if(loggedinUserRole.size()>0 && (loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName ||
+                                                                 loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager))
+                                {
+                                    newEcard = createESample(ecard);
+                                    if(newEcard.MemberID__c != null)
+                                    {
+                                        //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                        ecard.IsReIssued__c = true;
+                                        //update ecard;
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                }
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                {
+                                    acc.Rating = System.Label.Fraud;
+                                    update acc;
+                                    ecard.FraudOverrideJustification__c = System.Label.FraudJustificationForRissue;
+                                    String escalatedTo = ActionForMultipleReissue(ecard, System.Label.FraudQueue);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    System.debug('3=====');
+                                }
+                                else
+                                {
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.label.NA);
+                                }
+                               
+                            }
+                            else if(acc.rating == System.label.AccountRatingGoodStanding)
+                            {
+                             
+                                if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                {
+                                    String escalatedTo = ActionForMultipleReissue(ecard, System.Label.FraudQueue);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                }
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName)
+                                {
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.MaximumReissuLimitReachedForTier2);
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                }
+                                else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager)
+                                {
+                                    newEcard = createESample(ecard);
+                                    if(newEcard.MemberID__c != null)
+                                    {
+                                        //ecard.ReissueCount__c = ecard.ReissueCount__c +1;
+                                        ecard.IsReIssued__c = true;
+                                        //update ecard;
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                }
+                                else
+                                {
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                    reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                }
+                               
+                            }
+                            system.debug('Here6');
+                            ecard.ReissueCount__c = ecard.ReissueCount__c + 1;
+                            eCardUpdateList.add(eCard);
+                            eCardInsertList.add(newECard);
+                            //update ecard;
+                        }  
+                        else
+                        {
+                          system.debug('Here7');
+                            reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                            reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                            reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                            reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                            reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.ReissueFailMsgForAccountRating);                      
+                        }
+                    }else{
+
+                         System.Debug('acc.MarkeitnRe::'+acc.MarketingOptIn__pc+':::'+acc.MarketingOptInChk__pc);
+                     /*   string reissueMsg;                        
+                        if(ecard.IsReIssued__c)
+                            reissueMsg = 'eFRO already reissued';
+                        else if(acc.MarketingOptIn__pc != System.Label.Opt_In)
+                            reissueMsg = 'eFRO not reissued due to Marketing Opt-Out'; */
+                       
+                       
+                        reIsuedCardDetails.put(system.label.cardType,system.label.eFROeCard);
+                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.label.NA);// System.label.NA
+                    }
+                    }
+                    else if(ecard.Status__c == system.label.TerminatedeCard){ // Added for not re-issueing eCard if terminated
+                          reIsuedCardDetails.put('Error',system.label.TerminatedCardmessage);
+                          return reIsuedCardDetails;
+                    }else if(ecard.Status__c == system.label.Redeemed){ // Added for not re-issueing eCard if Redeemed Production Log -- L-00253
+                          reIsuedCardDetails.put('Error',system.label.RedeemedCardmessage);
+                          return reIsuedCardDetails;    
+                    }
+                }
+                //If Combo card is attempted to be re-issued
+              /*  else if(ecard.eCardType__c == System.Label.eSavings_eSample)
+                {
+                    // Added for not re-issueing eCard if terminated or Redeemed===== Production Log -- L-00253
+                    if(ecard != null && ecard.Status__c != system.label.TerminatedeCard && ecard.Status__c != system.label.Redeemed){
+                    if(!ecard.IsReIssued__c
+                       && acc.MarketingOptIn__pc == System.Label.Opt_In
+                       && LibreProgram.get(System.Label.eSample).isActive__c
+                       && LibreProgram.get(System.Label.eSaving).isActive__c)
+                    {
+                        List<eCardRedemptionDetail__c> redeemedESample = [SELECT Id, Name FROM eCardRedemptionDetail__c
+                                                                          WHERE eCardFulfillmentRequest__c=:ecard.Id AND
+                                                                          eCardType__c=:System.Label.eSample];
+                       
+                        if(acc.rating == System.label.AccountRatingGoodStanding)
+                        {
+                            eCardFulfillmentRequest__c newECard = new eCardFulfillmentRequest__c();
+                            if(ecard.CountOfRedemptions__c == 0)
+                            {
+                                if(ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.PoorStandingCount).Value__c))
+                                {
+                                    newECard = ecard.clone(false, false, false, false);
+                                    newECard.eCardIssueDate__c=system.today();
+                                    newECard.IsReIssued__c = false;
+                                    newECard.ParentECard__c = ecard.Name;
+                                    newECard.ReissueCount__c = ecard.ReissueCount__c + 1;
+                                   
+                                    String caller = System.Label.eSaving_eSample_Reissue;
+                                    Id caseId = ADC_DTP_Util_Common.createCaseForRequest(System.Label.Feature_Request,ecard.Account__c,caller);
+                                    newEcard.Case__c = caseId;
+                                   
+                                    ecard.IsReIssued__c = true;
+                                    ecard.case__c = caseId;
+
+                                   
+                                    reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                                    reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                    reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                    reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                    reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                }
+                                else if(ecard.ReissueCount__c < Integer.valueOf(valuesMap.get(System.Label.FraudCount).Value__c))
+                                {
+                                    if(loggedinUserRole.size()>0 && (loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName || loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager))
+                                    {
+                                        newECard = ecard.clone(false, false, false, false);
+                                        newECard.eCardIssueDate__c=system.today();
+                                        newECard.IsReIssued__c = false;
+                                        newECard.ParentECard__c = ecard.Name;
+                                        newECard.ReissueCount__c = ecard.ReissueCount__c + 1;
+                                       
+                                        String caller = System.Label.eSaving_eSample_Reissue;
+                                        Id caseId = ADC_DTP_Util_Common.createCaseForRequest(System.Label.Feature_Request,ecard.Account__c,caller);
+                                        newEcard.Case__c = caseId;
+                                        ecard.IsReIssued__c = true;
+                                        ecard.case__c = caseId;
+                                       
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                    else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                    {
+                                        String escalatedTo = ActionForMultipleReissue(ecard, System.Label.Tier2Queue);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    }
+                                }
+                                else
+                                {
+                                    if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier1RoleDeveloperName)
+                                    {
+                                        acc.Rating = System.Label.Fraud;
+                                        update acc;
+                                        ecard.FraudOverrideJustification__c = System.Label.FraudJustificationForRissue;
+                                        String escalatedTo = ActionForMultipleReissue(ecard, System.Label.FraudQueue);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.CaseEscalatedMsg + ' ' + escalatedTo);
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    }
+                                    else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.Tier2RoleDeveloperName)
+                                    {
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.MaximumReissuLimitReachedForTier2);
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                                    }
+                                    else if(loggedinUserRole.size()>0 && loggedinUserRole[0].DeveloperName == System.Label.ADC_Manager)
+                                    {
+                                        newECard = ecard.clone(false, false, false, false);
+                                        newECard.eCardIssueDate__c=system.today();
+                                        newECard.IsReIssued__c = false;
+                                        newECard.ParentECard__c = ecard.Name;
+                                        newECard.ReissueCount__c = ecard.ReissueCount__c + 1;
+                                       
+                                        String caller = System.Label.eSaving_eSample_Reissue;
+                                        Id caseId = ADC_DTP_Util_Common.createCaseForRequest(System.Label.Feature_Request,ecard.Account__c,caller);
+                                        newEcard.Case__c = caseId;
+                                        ecard.IsReIssued__c = true;
+                                        ecard.case__c = caseId;
+                                       
+                                        reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                        reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                        reIsuedCardDetails.put(system.label.newCardID,newECard.id);
+                                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                ADC_DTP_EcardService service= new ADC_DTP_EcardService();
+                                Map<String,String> eCardInfoFromTCMap = service.geteCardInfo(System.Label.eSaving,ecard.Account__c);
+                                String caller = System.Label.eSaving_Reissue;
+                                Date expDate = system.today().AddDays(Integer.valueOf(customSettingValuesMap.get(System.label.eCardExpirationNewDays).Value__c));
+                    if(eCardInfoFromTCMap.get(System.Label.MemberId)!= System.Label.None)
+                                {
+                                    newECard = createEcard(eCardInfoFromTCMap.get(System.Label.MemberId), eCardInfoFromTCMap.get(System.Label.BIN),
+                                                           eCardInfoFromTCMap.get(System.Label.GroupNumber), ecard,
+                                                           System.Label.eSaving, caller);
+                          newECard.eCardExpirationDate__c = date.newInstance(2019,12,31);
+
+                                }
+                                else
+                                {
+                                    eCardInfoFromTCMap = service.lookupOnEmergencytable(System.Label.eSample);
+                                    if(eCardInfoFromTCMap.get(System.Label.MemberId)!=System.Label.None)
+                                    {
+                                        newECard = createEcard(eCardInfoFromTCMap.get(System.Label.MemberId), eCardInfoFromTCMap.get(System.Label.BIN),
+                                                               eCardInfoFromTCMap.get(System.Label.GroupNumber),ecard,System.Label.eSample, caller);
+                                       if(eCard.Program_Code__c == '49'){
+                            newECard.eCardExpirationDate__c = date.newInstance(2018,12,31);
+                         }else{
+                            newECard.eCardExpirationDate__c = expDate;
+                         }
+                                       
+
+                                    }
+                                }
+                                ecard.IsReIssued__c = true;
+                                ecard.Case__c = newECard.Case__c;
+                               
+                                reIsuedCardDetails.put(system.label.cardType,system.label.eSaving);
+                                reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.True);
+                                reIsuedCardDetails.put(system.label.reIssued,system.label.True);
+                                reIsuedCardDetails.put(system.label.newCardID, newECard.Id);
+                                reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                            }
+                            ecard.ReissueCount__c = ecard.ReissueCount__c + 1;
+                            eCardInsertList.add(newECard);
+                            eCardUpdateList.add(ecard);
+                        }
+                        else
+                        {
+                            reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                            reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                            reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                            reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                            reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.ReissueFailMsgForAccountRating);
+                        }
+                       
+                    }
+                    else
+                    {
+                        reIsuedCardDetails.put(system.label.cardType,system.label.eSavingsAndeSample);
+                        reIsuedCardDetails.put(system.label.eligibleForReIssue,system.label.False);
+                        reIsuedCardDetails.put(system.label.reIssued,system.label.False);
+                        reIsuedCardDetails.put(system.label.newCardID,system.label.NA);
+                        reIsuedCardDetails.put(System.Label.ReissueMessage, System.Label.NA);
+                    }
+                }
+            }
+                */
+                else if(ecard.Status__c != null && ecard.Status__c == system.label.TerminatedeCard)
+                { // Added for not re-issueing eCard if terminated
+                   
+                    reIsuedCardDetails.put('Error',system.label.TerminatedCardmessage);
+                    return reIsuedCardDetails;
+                }
+                else if(ecard.Status__c != null && ecard.Status__c == system.label.Redeemed)
+                { // Added for not re-issueing eCard if Redeemed Production Log -- L-00253
+                    reIsuedCardDetails.put('Error',system.label.RedeemedCardmessage);
+                    return reIsuedCardDetails;
+                }
+            }
+            System.debug('eCardUpdateList==>'+eCardUpdateList);
+             System.debug('eCardInsertList==>'+eCardInsertList);
+            if(eCardUpdateList.size()>0)
+                System.debug(' Updated List ' +eCardUpdateList);
+                update eCardUpdateList;
+             
+             /*if(!listOfAccountToUpdate.isEmpty()){
+                 update listOfAccountToUpdate;
+             }*/
+               
+             if(eCardInsertList.size()>0){
+                System.debug(' Inserted list ' +eCardInsertList);
+                insert eCardInsertList;
+               
+             }
+             
+             
+             IF(!eCardInsertList.isEmpty() && ecard.eCardType__c == 'eFSO'){
+                  Activatecard(eCardInsertList[0].ID,ecard.Card_Program_Code__c,ecard.MemberID__c);
+             }
+           
+             
+           
+            if(reIsuedCardDetails.size()>0){
+                system.debug('Reissue Return Map --' +reIsuedCardDetails);
+                return reIsuedCardDetails;
+            }else
+            {
+                reIsuedCardDetails.put(system.label.Error,system.label.Error);
+                return reIsuedCardDetails;
+            }
+             
+           
+           
+         }catch(exception ex){
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            System.debug('ex----' + ex);
+            string retStr = ex.getMessage();
+            System.debug('retStr ----' + retStr);
+            if(retStr.contains('duplicate value'))
+                retStr = 'This member ID has already been assigned. Please try again!';
+            reIsuedCardDetails.put('Error',retStr);
+            if(modelObj.IsMemberIdFromStash)
+                revertChangesInEmergencyBackup(modelObj.MemberNumber);
+            return reIsuedCardDetails;
+        }
+    }
+       
+    //method to check the eligibility states for day 1 email code
+    public static String Day1EmailCodeEligibility(String day1emailcode,String stateName){
+       
+        Map<String, States_for_eFSO_eCards__c> countries = States_for_eFSO_eCards__c.getAll();
+                            List<String> countryNames = new List<String>();
+                            countryNames.addAll(countries.keySet());
+                            List<String> stateNames = new List<String>();
+                            for (String countryName : countryNames) {
+                                States_for_eFSO_eCards__c country = countries.get(countryName);
+                                stateNames.add(country.States__c);
+                            }
+
+
+       if(day1emailcode != '' && (day1emailcode == '6D' || day1emailcode == '6B')  && stateNames.contains(stateName)){
+            day1emailcode='6D';
+           system.debug('day 1 6d '+day1emailcode);
+        }
+        if(day1emailcode != '' && (day1emailcode == '6D' || day1emailcode == '6B') && (!stateNames.contains(stateName))){
+            day1emailcode='6B';
+            system.debug('day 1 6b '+day1emailcode);
+        }
+ 
+        system.debug('Day 1 email code for 6B/6D '+day1emailcode);
+        return day1emailcode;
+  }
+
+   
+    //Call ActivateCardApi to Trial Card Api side.
+    @future(callout=true)
+    public static void Activatecard(string eCardInsertListID,String programId,String insertedCardmemberID)
+    {      
+        try{
+            ADC_Lib_DebugManager.push('Method :: Activatecard ');
+           
+            ADC_DTP_EcardService token1 = new ADC_DTP_EcardService();
+            System.debug('token1.getToken()==>'+token1.getToken('eFSO'));
+           
+            ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+            System.debug('eCardKeyValueMap==>'+eCardKeyValueMap);
+            string  url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.ACTIVATE_CARD_URL).URL__c+programId;
+            System.debug('url==>'+url);                
+            Http h = new Http();
+            HttpRequest req = new HttpRequest();
+            req.setMethod(ADC_DTP_WS_CommonLabel.POST);                
+            req.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION,'Bearer '+ token1.getToken('eFSO'));                
+            req.setHeader(System.label.content_type, 'application/json');
+            req.setHeader(System.Label.x_tc_userid,eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+            req.setEndpoint(url);
+            req.setbody('{"memberNumber": "'+insertedCardmemberID+'"}');
+            System.debug('req===>'+req);
+            System.debug('body==>'+req.getBody());
+            System.debug('endpoint==>'+req.getEndpoint());
+            System.debug('Header==>'+req.getHeader(System.Label.x_tc_userid));
+            HttpResponse res;
+            req.setTimeout(20000);
+            res = h.send(req);
+            System.debug('response==>'+res);
+            System.debug('res.getStatusCode()--' + res.getStatusCode());
+            System.debug('res.getBody()--' + res.getBody());
+            If(res.getStatusCode() != 200)
+            {
+                //Email message added by Lokesh requested by Erich - APR/29/2022
+                Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+                message.toAddresses = new String[] {string.valueof(System.label.ActivateCardStatusCodeEmilsRece)};
+                    message.subject = 'Something went wrong with eCard Activation';
+                message.plainTextBody = '  For the eFSO eCard Id : ' + eCardInsertListID + ' and the eFSO eCard MemeberId: ' +insertedCardmemberID + ' The following error message occurred : ' + res.getStatusCode();
+                Messaging.SingleEmailMessage[] messages = new List<Messaging.SingleEmailMessage> {message};
+                    Messaging.SendEmailResult[] results = Messaging.sendEmail(messages);
+            }
+        }catch(Exception ex){
+            ADC_Lib_DebugManager.debugException(ex);
+            //Email message added by Lokesh requested by Erich - May/9/2022
+            Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+            message.toAddresses = new String[] {string.valueof(System.label.ActivateCardStatusCodeEmilsRece)};
+                message.subject = 'Something went wrong with eCard Activation';
+            message.plainTextBody = '  For the eFSO eCard Id : ' + eCardInsertListID + ' and the eFSO eCard MemeberId: ' +insertedCardmemberID + '  For the eFSO eCard exception error message : ' + ex.getMessage();
+            Messaging.SingleEmailMessage[] messages = new List<Messaging.SingleEmailMessage> {message};
+                Messaging.SendEmailResult[] results = Messaging.sendEmail(messages);
+        }
+    }
+   
+    /**
+*@description: To cerate eCard using Trial Card API
+*@param: String, String, String, eCardFulfillmentRequest__c, String, String
+*@return: eCardFulfillmentRequest__c
+**/
+  /*  public static eCardFulfillmentRequest__c createEcard(String memberNumber, String bin, String groupNumber,
+                                                         eCardFulfillmentRequest__c previousEcard,
+                                                         String eCardType, String caller)
+    {
+        ADC_Lib_DebugManager.push('Method :: createEcard');
+        try
+        {
+            eCardFulfillmentRequest__c newEcard = new eCardFulfillmentRequest__c();
+            newEcard.Account__c = previousEcard.Account__c;
+            newECard.BIN__c = bin;
+            newECard.MemberID__c = memberNumber;
+            newECard.Group__c = groupNumber;
+            //newECard.Cancellation_Reason__c = previousEcard.Cancellation_Reason__c;
+            newECard.Card_Program_Code__c = previousEcard.Card_Program_Code__c;
+           
+            Id caseId = ADC_DTP_Util_Common.createCaseForRequest(System.Label.Feature_Request, previousEcard.Account__c, caller);
+            newECard.Case__c = caseId;
+            newECard.eCardIssueDate__c = system.today();
+            newECard.eCardType__c = eCardType;
+            newECard.eCardTypeDescription__c = previousEcard.eCardTypeDescription__c;
+            newECard.eCardOverrideReason__c = previousEcard.eCardOverrideReason__c;
+            newECard.eCardOverrideApproverName__c = previousEcard.eCardOverrideApproverName__c;
+            newECard.eCardOverrideApproverTiltle__c = previousEcard.eCardOverrideApproverTiltle__c;
+            newECard.FraudOverrideJustification__c = previousEcard.FraudOverrideJustification__c;
+            newECard.eCardOverrideDescription__c = previousEcard.eCardOverrideDescription__c;
+            newECard.Status__c = System.label.created;
+            newECard.ParentECard__c = previousEcard.Name;
+            newECard.ReissueCount__c = 1;
+            newEcard.IsReIssued__c = false;
+           
+            return newECard;
+           
+           
+        }
+        catch(exception ex)
+        {    
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            return null;
+           
+        }
+    }*/
+   
+    /**
+*@description: To specify action to be required when eCard is trying to be re-issued more than once
+*@param: eCardFulfillmentRequest__c, String
+*@return: String
+**/
+    public static String ActionForMultipleReissue(eCardFulfillmentRequest__c ecard, String queueDeveloperName)
+    {
+      //system.debug('ecard===>>'+ecard.eCardType__c);
+        ADC_Lib_DebugManager.push('Method :: ActionForMultipleReissue');
+        try
+        {   string status ='';
+          if(ecard.eCardType__c == system.label.eSample){
+              status = System.label.eSampleReissueRequest;
+          }else if(ecard.eCardType__c == system.label.eFROeCard){
+            status = system.label.eFROReissueRequest;
+          }else if(ecard.eCardType__c == system.label.eSaving){
+            status = System.label.eSavingsReissueRequest;
+          }
+            Group escalatedToQueue = [SELECT Id, DeveloperName, Name FROM Group WHERE DeveloperName=:queueDeveloperName
+                                      AND DeveloperName <> null];
+            Account relatedAcc = [SELECT Id, PersonContactId FROM Account WHERE Id=:ecard.Account__c];
+            Case newCase = new Case(
+                RecordTypeid = ADC_DTP_Util_Common.getRecordType(System.Label.LibreCustomerCaseRecordType).id,
+                OwnerId = escalatedToQueue.Id,
+                DispositionReasonCodes__c = System.label.StatusProvided,
+                CaseReason__c = status,
+                AccountId = relatedAcc.Id,
+                Status = System.Label.StatusEscalated,
+                ContactId = relatedAcc.PersonContactId
+            );
+        //    insert newCase;
+           
+
+            return escalatedToQueue.Name;
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            return null;
+        }
+    }
+   
+
+    public static eCardFulfillmentRequest__c createESample (eCardFulfillmentRequest__c ecard)
+    {
+        eCardFulfillmentRequest__c newECard = new eCardFulfillmentRequest__c();
+        ADC_Lib_DebugManager.push('Method :: createESample');
+        ADC_DTP_DTO_eCardBase.model modelObj = new ADC_DTP_DTO_eCardBase.model();
+        try{
+            ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+            Map<String, Values__c> customSettingValuesMap = new Map<String, Values__c>();
+            customSettingValuesMap=customSetting.getValues();
+           
+            String eCardExpirationNewDays = (String)customSettingValuesMap.get(System.Label.eCardExpirationNewDays).Value__c;
+            String eSampleIssueDateExpDateDifferenceEligiblity =
+                (String)customSettingValuesMap.get(System.Label.IssueDateExpDateESampleReIssue_Months).Value__c;
+            String configurableMonthsExpiration = (String)customSettingValuesMap.get(System.Label.configurableMonthsExpiration).value__c;
+
+            system.debug('Cloning eCard');
+            newECard = ecard.clone(false, false, false, false);
+            newECard.eCardIssueDate__c=system.today();
+            Date expDate = system.today().AddDays(Integer.valueOf(customSettingValuesMap.get(System.label.eCardExpirationNewDays).Value__c));
+            if(ecard.eCardType__c == System.label.eSample && eCard.Program_Code__c == '49') {newECard.eCardExpirationDate__c = date.newInstance(2018,12,31);
+            }else if(ecard.eCardType__c == System.label.eSample && eCard.Program_Code__c != '49') {newECard.eCardExpirationDate__c = expDate;
+            }else if(ecard.eCardType__c == System.label.eFROeCard){
+              newECard.eCardExpirationDate__c = Date.valueOf(customSettingValuesMap.get(System.label.eFROExpirationDateReissue).Value__c);//date.newInstance(2020,01,01);//ecard.eCardExpirationDate__c; //system.today().AddYears(Integer.valueOf(customSettingValuesMap.get(System.label.eFROExpirationDays).Value__c));
+            }else { newECard.eCardExpirationDate__c = date.valueof(string.valueOf(System.Today().year()+1)+'-12-31');}
+           
+            newECard.IsReIssued__c = false;
+            newECard.ParentECard__c = ecard.name;
+            newECard.IsMemberIdFromStash__c = ecard.IsMemberIdFromStash__c;
+            newECard.ReissueCount__c = ecard.ReissueCount__c + 1;
+            newECard.eSavingCardType__c=ecard.eSavingCardType__c;
+            newECard.SensorNDCID__c=ecard.SensorNDCID__c;
+
+           
+
+            System.debug('newECardbeafterIFBeforeReturn::'+newECard.MemberID__c);
+            return newECard;
+        }catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            if(modelObj.IsMemberIdFromStash) { revertChangesInEmergencyBackup(modelObj.MemberNumber);}
+            throw ex;
+            //return null;
+        }
+    }
+   
+    @Future
+    @testvisible
+    private static void revertChangesInEmergencyBackup(String memberNumber)
+    {
+        eCardEmergencyBackup__c stash = [SELECT Id, Isused__c FROM eCardEmergencyBackup__c  WHERE MemberId__c= : memberNumber LIMIT 1];
+        stash.IsUsed__c = false;
+        update stash;
+    }
+     
+    //Call terminateCardApi to set expiration date on Trial Card Api side.
+    @AuraEnabled(cacheable=true)
+    public static void terminateCard(string cardId)
+    {
+        ADC_Lib_DebugManager.push('Method :: terminateCard');
+        system.debug('cardId::'+cardId);
+        try
+        {
+            eCardFulfillmentRequest__c ecard = new eCardFulfillmentRequest__c();
+            ecard = [SELECT Id, eCardType__c, MemberID__c, Account__c FROM eCardFulfillmentRequest__c where Id = :cardId limit 1];
+            System.debug('ecard.eCardType__c::'+ecard.eCardType__c);
+            if((ecard.eCardType__c == System.Label.eSample || ecard.eCardType__c == System.Label.eFROeCard || ecard.eCardType__c == 'eFSO') & !string.isBlank(ecard.eCardType__c))
+            {
+                string memberId = ecard.MemberID__c;
+                system.debug('ecard::'+ecard);
+                String programId = '';
+                 String url = '';
+                if(Test.isRunningTest())
+                {
+                    programId = '49';
+                    url = 'https://card-uat.trialcard.com/api/v1/TerminateCard/49';
+                }
+                Map<String,eCardProgramSetting__c> programsetting = ADC_DTP_CustomSettingSingleton.getInstance().geteCardProgram();
+                for(eCardProgramSetting__c program :  programsetting.values())
+                {
+                    if(program.CardType__c == ecard.eCardType__c)
+                    {
+                        programId = program.ProgramId__c;
+                        break;
+                    }
+                }
+                System.debug('programId::'+programId);
+               
+                ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+                if(!Test.isRunningTest()) { url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.TERMINATE_CARD_URL).URL__c+programId;}
+                Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+               
+                Map<String, Values__c> customSettingValuesMap = new Map<String, Values__c>();
+                customSettingValuesMap=settingSingletonObj.getValues();
+                date terminationDate;
+                if(ecard.eCardType__c == System.Label.eFROeCard){
+                    terminationDate = Date.valueOf('2020-01-01'); //Date.valueOf(customSettingValuesMap.get(System.label.eFROExpirationDate).Value__c);//system.today().AddYears(Integer.valueOf(customSettingValuesMap.get(System.label.eFROExpirationDays).Value__c));//  AddDays(Integer.valueOf(customSettingValuesMap.get(System.label.eFROExpirationDays).Value__c));
+                }else if(ecard.eCardType__c == 'eFSO'){
+                    terminationDate = System.today().addDays(60);
+                   
+                }else{
+                    terminationDate = system.today().AddDays(Integer.valueOf(customSettingValuesMap.get(System.label.eCardExpirationNewDays).Value__c));
+                }
+               
+                string token = setToken(ecard);
+               
+                if(Test.isRunningTest())
+                {
+                   token = terinateTestTokenTestClass;
+                }
+                   
+                if(!string.isBlank(token))
+                {
+                    Http h = new Http();
+                    HttpRequest req = new HttpRequest();
+                    req.setMethod(ADC_DTP_WS_CommonLabel.PUT);
+                    req.setHeader(ADC_DTP_WS_CommonLabel.AUTHORIZATION, 'Bearer ' + token);
+                    req.setHeader(System.label.content_type, 'application/json');
+                    req.setHeader(System.Label.x_tc_userid,eCardKeyValueMap.get(System.Label.x_tc_userid).Value__c);
+                    req.setEndpoint(url);
+                    req.setTimeout(20000);
+                    req.setbody('{"memberNumber": "'+memberId+'","terminateDate": "'+terminationDate+'"}');
+                    System.debug('terminationDate-----' + terminationDate);
+                    System.debug('memberId-----' + memberId);
+                    System.debug('reqest-----' + req);
+                    HttpResponse res;
+                    if(!Test.isRunningTest())
+                    {
+                        res = h.send(req);
+                    }
+           else
+                    {
+                        res = new HttpResponse();
+                        res.setBody(terinateSetBodyTestClass);
+                        res.setStatusCode(terinateSetStatusTestClass);
+                    }
+                   
+                    System.debug('res.getStatusCode()--' + res.getStatusCode());
+                    System.debug('res.getBody()--' + res.getBody());
+                    System.debug('res--' + res);
+                   
+                   
+                    string bodyRes = '';
+                    list<incorrect_Assignments__c> listRec = new list<incorrect_Assignments__c>();
+                    incorrect_Assignments__c rec = new incorrect_Assignments__c();
+
+                    if(string.valueOf(res.getStatusCode()) != string.valueOf(System.Label.StatusCodeOk))
+                    {
+                        bodyRes = res.getBody();
+
+                        Map<String, Object> mapBody =(Map<String, Object>)JSON.deserializeUntyped(bodyRes);
+                        System.debug('mapBody::'+mapBody);
+                        string message = string.valueOf(mapBody.get('message'));
+                        System.debug('message::'+message);
+                        rec.Account__c = ecard.Account__c;
+                        rec.eCardFulfillmentRequest__c = cardId;
+                        rec.ErrorDescription__c = 'TerminateCardAPI Error::'+'status Code::'+res.getStatusCode()+'::meassage::'+message;
+                        listRec.add(rec);
+                    }
+                    else
+                    {
+                        bodyRes = res.getBody();
+                       
+                        ADC_DTP_DTO_TerminateEcardParser cResponseBody = (ADC_DTP_DTO_TerminateEcardParser)JSON.deserialize(bodyRes,ADC_DTP_DTO_TerminateEcardParser.class);
+   
+                        list<string> listMessage = cResponseBody.messages;
+                        if(Test.isRunningTest())
+                        {
+                            listMessage = new list<string>();
+                            listMessage.add('abc');
+                            cResponseBody = new ADC_DTP_DTO_TerminateEcardParser();
+                            cResponseBody.success = false;
+                        }
+                        string message = '';
+                        Integer count = 1;
+                        for(string item : listMessage)
+                        {
+                            if(count != (listMessage.size()))
+                                message += item+'; ';
+                            else
+                                message += item;
+                            count++;
+                        }
+                       
+                        if(cResponseBody.success==false)
+                        {
+                            rec.Account__c = ecard.Account__c;
+                            rec.eCardFulfillmentRequest__c = cardId;
+                            rec.ErrorDescription__c = 'TerminateCardAPI Error::'+'status Code::'+res.getStatusCode()+'::meassage::'+message;
+                            listRec.add(rec);
+                        }
+                    }
+                }
+            }  
+        }
+        catch(Exception ex)
+        {
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            System.debug('ex::'+ex);
+        }
+    }
+    public static string setToken(eCardFulfillmentRequest__c ecard)
+    {
+        try{
+             String ecardt1;
+        String ecardt2;
+        String ecardt3;
+        String ecardt4;
+        String ecardt5;
+        String ecardt6;
+        String ecardt7;
+        String ecardt8;
+        String ecardt9;
+        String ecardt10;
+        String ecardt11;
+        String ecardt12;
+        String ecardt13;
+        String ecardt14;
+        String ecardt15;
+        String ecardt16;
+        String ecardt17;
+        String ecardt18;
+     
+           
+            ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+            String url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.Token_Service_URL).URL__c;
+           
+            Map<String,eCardKeyValue__c> eCardKeyValueMap = settingSingletonObj.geteCardKeyValue();
+           
+           
+            blob slatEncrypetedToken = getSalt(eCardKeyValueMap);
+           
+            system.debug('slatEncrypetedToken::'+slatEncrypetedToken);
+           
+            Http h1 = new Http();
+            HttpRequest req1 = new HttpRequest();
+            req1.setMethod(ADC_DTP_WS_CommonLabel.POST);
+           
+            req1.setHeader(System.label.content_type, eCardKeyValueMap.get(System.label.content_type).Value__c);
+            req1.setHeader(System.Label.accept, eCardKeyValueMap.get(System.label.accept).Value__c);
+            req1.setHeader(System.Label.cachecontrol, eCardKeyValueMap.get(System.label.cachecontrol).Value__c);
+            //string audience_id = '';
+            String body = '';
+           
+            body = System.Label.audience_id + '=' + eCardKeyValueMap.get(System.label.terminateCardAudience_id).Value__c;
+            body = body + '&' + System.Label.grant_type + '=' + eCardKeyValueMap.get(System.label.grant_type).Value__c;
+            body = body + '&' + System.Label.ClientId + '=' + eCardKeyValueMap.get(System.label.NewClientId).Value__c;//clientId;
+            body = body + '&' + System.Label.username + '=' + eCardKeyValueMap.get(System.label.username).Value__c;
+            body = body + '&' + System.Label.password + '=' + EncodingUtil.urlEncode(EncodingUtil.base64Encode(slatEncrypetedToken) , ADC_DTP_WS_CommonLabel.UTF_8);
+           
+            req1.setBody(body);
+            req1.setEndpoint(url);
+            req1.setTimeout(20000);
+            system.debug('req1==== '+req1);
+            HttpResponse res1 = h1.send(req1);
+            String response1 =  res1.getBody();
+            System.debug('response1::' + response1);
+            Map<String, Object> mapOfReponse = (Map<String, Object>) JSON.deserializeUntyped(response1);
+            String token = String.ValueOf(mapOfReponse.get( ADC_DTP_WS_CommonLabel.ACCESS_TOKEN ));
+            System.debug('token::'+token);
+            return token;
+        }
+        catch(Exception ex)
+        {
+            incorrect_Assignments__c rec = new incorrect_Assignments__c();
+            rec.Account__c = ecard.Account__c;
+            rec.eCardFulfillmentRequest__c = ecard.Id;
+            rec.ErrorDescription__c = 'TerminateCardAPI Error::'+'Token Issue Message::'+ex.getMessage();
+            insert rec;  
+
+            ADC_Lib_DebugManager.debugException(ex);
+            ADC_Lib_DebugManager.popAll();
+            return null;
+        }
+    }
+
+    public static blob getSalt(Map<String,eCardKeyValue__c> eCardKeyValueMap)
+    {    
+         ADC_DTP_CustomSettingSingleton settingSingletonObj = ADC_DTP_CustomSettingSingleton.getInstance();
+        String url = settingSingletonObj.geteCardEndpointSetting().get(ADC_DTP_WS_CommonLabel.SALT_URL).URL__c;
+       
+        system.debug('url::'+url);
+       
+        Http h = new Http();
+        HttpRequest req = new HttpRequest();
+        req.setMethod(ADC_DTP_WS_CommonLabel.POST);
+       
+        req.setHeader(System.label.content_type, eCardKeyValueMap.get(System.label.content_type).Value__c);
+        req.setHeader(System.Label.accept, eCardKeyValueMap.get(System.label.accept).Value__c);
+        req.setHeader(System.Label.cachecontrol, eCardKeyValueMap.get(System.label.cachecontrol).Value__c);
+        req.setEndpoint(url);
+        req.setBody('{}');
+       
+        //req.setEndpoint(url);
+        req.setTimeout(20000);
+        system.debug('req==== '+req);
+        HttpResponse res = h.send(req);
+       
+        system.debug('res==== '+res);
+        String response =  res.getBody();
+        system.debug('response==== '+response);
+        system.debug('json.deserializeUntyped(res.getBody())==== '+json.deserializeUntyped(res.getBody()));
+        Map<String, Object> item =
+            (Map<String, Object>)json.deserializeUntyped(res.getBody());
+        system.debug('item::'+item.get('salt'));
+        string tokenServicePassword = 'A.'+item.get('salt')+'.'+system.label.SaltPassword;// password;
+       
+        system.debug('tokenServicePassword::'+tokenServicePassword);
+       
+        Blob cipherText = crypto.encrypt('AES256', EncodingUtil.base64Decode(system.label.SaltAesKey), EncodingUtil.base64Decode(system.label.SaltIV), blob.valueof(tokenServicePassword));
+        system.debug('cipherText::'+EncodingUtil.urlEncode(EncodingUtil.base64Encode(cipherText) , ADC_DTP_WS_CommonLabel.UTF_8));
+        return cipherText;
+       
+    }
+}

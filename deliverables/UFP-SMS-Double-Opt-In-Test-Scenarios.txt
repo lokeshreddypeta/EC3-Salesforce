@@ -1,0 +1,173 @@
+UFP SCREEN 2 - SMS DOUBLE OPT-IN FIX
+====================================
+
+Scope
+-----
+Website sends smsOptIn on every Screen-2 request, with only these values:
+Opt-In (Unverified), Opt-In (Verified), and Opt-Out. EC3 must save the submitted
+value. It sends SFMC only for an unverified opt-in or a changed Opt-Out; it never
+sends an SMS for an already verified consent or an unchanged consent.
+
+Classes in this delivery
+------------------------
+1. ADC_DTP_WS_UFPAccountCreate.txt
+2. ADC_DTP_AccountHandler.txt
+3. ADC_DTP_USERSFMCApiController.txt
+
+Required test context
+---------------------
+- The request runs as the Website1 integration user:
+    UserInfo.getFirstName() = Website1
+    UserInfo.getName() = Website1 Integration
+- The Account is a Person Account and has a PersonContactId.
+- An Enrollment exists for the Account and AcquisitionProgram used in the request.
+- Use GSP Program below to avoid eFSO/TrialCard processing while testing SMS.
+- The SFMC token endpoint returns a valid access token and queueMO returns success.
+
+Test 1 - Website smsOptIn (lowercase s) changes Opt-Out to unverified Opt-In
+------------------------------------------------------------------------------
+Precondition
+  Account.PersonMobilePhone = 5551234567
+  Account.SMSOptIn__pc = Opt-Out
+  Account.AcquisitionProgram__c = GSP Program
+  Enrollment.Acquisition_Name__c = GSP Program
+  Enrollment.Stage__c = GSP1
+
+Screen-2 request payload
+{
+  "AccountId": "001XXXXXXXXXXXX",
+  "Stage": "GSP2",
+  "AcquisitionProgram": "GSP Program",
+  "phone": "5551234567",
+  "smsOptIn": "Opt-In (Unverified)"
+}
+
+Expected Account result
+  PersonMobilePhone = 5551234567
+  SMSOptIn__pc = Opt-In (Unverified)
+  Enrollment.Stage__c = GSP2
+
+Expected UFP REST result
+  HTTP status: 200
+  JSON statusCode: 200
+  JSON statusMessage: Account Updated
+  JSON Stage: GSP2
+  JSON eCard: null
+  JSON Reissued: null
+
+Expected SFMC queueMO request body
+{
+  "subscribers": [{
+    "mobilenumber": "15551234567",
+    "subscriberkey": "<Account PersonContactId>"
+  }],
+  "shortCode": "54273",
+  "messageText": "optin"
+}
+
+Test 2 - Existing unverified value returned by website does not resend
+-----------------------------------------------------------------------
+Precondition
+  Account.SMSOptIn__pc = Opt-In (Unverified)
+  Account.PersonMobilePhone = 5551234567
+
+Payload
+  Same as Test 1.
+
+Expected result
+  Account.SMSOptIn__pc = Opt-In (Unverified)
+  No new SFMC request is queued because consent and mobile are unchanged.
+
+Test 3 - Website Opt-In (Verified)
+-----------------------------------
+Precondition
+  Account.SMSOptIn__pc = Opt-In (Unverified)
+  Account.PersonMobilePhone = 5551234567
+
+Payload change from Test 1
+  "smsOptIn": "Opt-In (Verified)"
+
+Expected result
+  Account.SMSOptIn__pc = Opt-In (Verified)
+  No SFMC request is queued. The consent is already verified, so EC3 must not
+  start another Double Opt-In message.
+
+Test 4 - Website Opt-Out
+------------------------
+Precondition
+  Account.SMSOptIn__pc = Opt-In (Verified) or Opt-In (Unverified)
+  Account.PersonMobilePhone = 5551234567
+
+Payload change from Test 1
+  "smsOptIn": "Opt-Out"
+
+Expected result
+  Account.SMSOptIn__pc = Opt-Out
+  SFMC messageText = stagestop
+  UFP response remains statusCode 200 / Account Updated / Stage GSP2.
+
+Test 5 - Same Opt-Out value is returned by website
+---------------------------------------------------
+Precondition
+  Account.SMSOptIn__pc = Opt-Out
+  Account.PersonMobilePhone = 5551234567
+
+Payload
+  Same as Test 1, except "smsOptIn": "Opt-Out".
+
+Expected result
+  Account retains Opt-Out.
+  No new SFMC request is queued because consent and mobile are unchanged.
+
+Test 6 - Unverified consent with a changed mobile number
+---------------------------------------------------------
+Precondition
+  Account.SMSOptIn__pc = Opt-In (Unverified)
+  Account.PersonMobilePhone = 5551234567
+
+Payload change from Test 1
+  "phone": "5557654321"
+
+Expected result
+  Account.PersonMobilePhone = 5557654321
+  Account.SMSOptIn__pc = Opt-In (Unverified)
+  SFMC messageText = optin for 15557654321.
+
+Test 7 - Verified consent with a changed mobile number
+-------------------------------------------------------
+Precondition
+  Account.SMSOptIn__pc = Opt-In (Verified)
+  Account.PersonMobilePhone = 5551234567
+
+Payload change from Test 1
+  "phone": "5557654321"
+  "smsOptIn": "Opt-In (Verified)"
+
+Expected result
+  Account saves the new mobile and keeps Opt-In (Verified).
+  No SFMC request is queued. Verified consent never receives an optin or stop
+  request from this Screen-2 flow.
+
+Test 8 - SMS value without a mobile number
+-------------------------------------------
+Payload
+{
+  "AccountId": "001XXXXXXXXXXXX",
+  "Stage": "GSP2",
+  "AcquisitionProgram": "GSP Program",
+  "smsOptIn": "Opt-In (Unverified)"
+}
+
+Expected result
+  UFP does not update SMSOptIn__pc and does not call SFMC. This preserves the
+  existing safety rule: an SMS consent cannot be actioned without a mobile number.
+
+Verification query
+------------------
+SELECT Id, PersonMobilePhone, SMSOptIn__pc, AcquisitionProgram__c
+FROM Account
+WHERE Id = '001XXXXXXXXXXXX'
+
+SELECT Id, Acquisition_Name__c, Stage__c
+FROM Enrollment__c
+WHERE Account__c = '001XXXXXXXXXXXX'

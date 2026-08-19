@@ -44,7 +44,7 @@ public class ADC_DTP_AccountHandler implements ADC_Lib_TriggerHandler{
 *@description constructor
 */
     public ADC_DTP_AccountHandler(){}
-   
+
     /**
 *@description: To handle Before Insert trigger for Account
 *@return: void
@@ -214,19 +214,31 @@ for(Account acc : (List<Account>)Trigger.new){
         if(!acntStopRecursionForInsert && !acntStopRecursionForUpdate)
         {
             acntStopRecursionForUpdate=true;
-           
             updateAddressFields( trigger.new );
             //Description:
             //Start //Publishes ESL IPC consent platform events for Account Updates.Added By Lokesh on 19-May-2026
-           
+
             ADC_DTP_ESL_IPC_Consent_Helper.publishEvents((List<Account>)Trigger.new,(Map<Id,Account>)Trigger.oldmap,false);
             //Ended            
-           
+
             Map<Id,Account> oldAccountMap = (Map<Id,Account>) trigger.oldMap;
             for(SObject sObj : trigger.new){
                 Account ac=(Account)sObj;
                 System.debug('ac.PersonMobilePhone==>'+ac.PersonMobilePhone);
-                if((ac.SMSOptIn__pc == 'Opt-In (Unverified)' && (oldAccountMap.get(ac.Id).SMSOptIn__pc == '' || oldAccountMap.get(ac.Id).SMSOptIn__pc == 'Opt-Out')) || (ac.SMSOptIn__pc == 'Opt-Out' && oldAccountMap.get(ac.Id).SMSOptIn__pc != 'Opt-Out') || (ac.PersonMobilePhone != oldAccountMap.get(ac.Id).PersonMobilePhone)){
+                // Screen 2 owns the incoming SMS consent. Queue SFMC only for
+                // a newly unverified consent (or a new mobile needing consent)
+                // and for a changed Opt-Out. A verified consent never queues SMS.
+                Boolean phoneChanged = ac.PersonMobilePhone !=
+                    oldAccountMap.get(ac.Id).PersonMobilePhone;
+                Boolean shouldSendUnverifiedOptIn =
+                    ac.SMSOptIn__pc == 'Opt-In (Unverified)' &&
+                    (String.isBlank(oldAccountMap.get(ac.Id).SMSOptIn__pc) ||
+                     oldAccountMap.get(ac.Id).SMSOptIn__pc == 'Opt-Out' ||
+                     phoneChanged);
+                Boolean shouldSendOptOut = ac.SMSOptIn__pc == 'Opt-Out' &&
+                    (oldAccountMap.get(ac.Id).SMSOptIn__pc != 'Opt-Out' || phoneChanged);
+                if(!String.isBlank(ac.PersonMobilePhone) &&
+                   (shouldSendUnverifiedOptIn || shouldSendOptOut)){
                     AccountIdList.add(ac.Id);
                 }
                
@@ -418,18 +430,33 @@ for(Account acc : (List<Account>)Trigger.new){
            
             // if(acc.FreeSensorOfferstatus__c == System.Label.EnrolledANDRedeemed && trigger.isupdate){
             String cmpname1 = system.label.MyFreeStyle_Non_Redeemed_Campaign;
-            Campaign camp = [SELECT Id,name FROM Campaign WHERE Name LIKE : cmpname1 LIMIT 1];
-            System.debug('camp==>'+camp);
-            List<CampaignMember> camMemberList = [Select Id,Status,Redemption_Date__c from CampaignMember Where ContactId IN : personContactIdList AND campaignId=:camp.Id];
-           
-            for(CampaignMember c : camMemberList){
-                c.Status = 'eFSO Redeemed';
-                c.Redemption_Date__c = System.today();
-               
+            List<Campaign> campaigns = [
+                SELECT Id, Name
+                FROM Campaign
+                WHERE Name LIKE :cmpname1
+                LIMIT 1
+            ];
+            // A missing campaign must not stop the remaining Account Handler
+            // automation, including Day 1 eligibility processing.
+            if(!campaigns.isEmpty()){
+                Campaign camp = campaigns[0];
+                System.debug('camp==>'+camp);
+                List<CampaignMember> camMemberList = [
+                    SELECT Id, Status, Redemption_Date__c
+                    FROM CampaignMember
+                    WHERE ContactId IN :personContactIdList
+                    AND CampaignId = :camp.Id
+                ];
+                for(CampaignMember c : camMemberList){
+                    c.Status = 'eFSO Redeemed';
+                    c.Redemption_Date__c = System.today();
+                }
+                System.debug('camMemberList updated === '+camMemberList);
+                if(!camMemberList.isEmpty()){
+                    update camMemberList;
+                }
             }
-            System.debug('camMemberList updated === '+camMemberList);
-            update camMemberList;
-           
+
             /*  Campaign camp1 = [SELECT Id FROM Campaign WHERE Name= 'eSavings Non-Redeemed Campaign' LIMIT 1];
 System.debug('camp==>'+camp);
 List<CampaignMember> camMemberList1 = [Select Id,Status,Redemption_Date__c from CampaignMember Where ContactId IN : personContactIdList AND campaignId=:camp1.Id];
@@ -1220,8 +1247,12 @@ fsl2ProgramEligibilityList.add(eligibility);
                     }
                     //End
                    
+                    // Website1 must reevaluate Day 1 from each complete UFP
+                    // submission. Other sources retain the existing eFSO-card
+                    // protection and therefore keep their original behavior.
+                    Boolean isWebsite1User = UserInfo.getFirstName() == 'Website1';
                     //Check for Day 1 & free sensor offer
-                    if(!hasDay1FreeSensor || trigger.isinsert){
+                    if(!hasDay1FreeSensor || trigger.isinsert || isWebsite1User){
                         if(acc.Day1ProgramStatus__c == System.Label.Enrolled && acc.Day1ProgramConsent__pc == System.Label.Opt_in){
                             //acc.Eligibility_for_Marketo_Sync__pc = true;
                             system.debug('UserInfo.getFirstName()'+UserInfo.getFirstName());
@@ -1237,8 +1268,18 @@ fsl2ProgramEligibilityList.add(eligibility);
                             }
                            
                         }else{
-                            if(acc.LastName==null || acc.PersonBirthdate==null || acc.InsuranceType__pc == null
-                               || acc.Gender__pc == null || acc.MarketingOptIn__pc == null){
+                            Boolean isDay1InformationMissing;
+                            if(isWebsite1User){
+                                // UFP Website1 registrations do not submit Gender.
+                                isDay1InformationMissing = acc.LastName == null ||
+                                    acc.PersonBirthdate == null || acc.InsuranceType__pc == null ||
+                                    acc.MarketingOptIn__pc == null;
+                            }else{
+                                isDay1InformationMissing = acc.LastName == null ||
+                                    acc.PersonBirthdate == null || acc.InsuranceType__pc == null ||
+                                    acc.Gender__pc == null || acc.MarketingOptIn__pc == null;
+                            }
+                            if(isDay1InformationMissing){
                                    acc.Day1ProgramStatus__c = System.Label.Unknown; // Unknow - Missing Information
                                    acc.Day1ProgramConsent__pc = '';
                                    
@@ -2714,12 +2755,9 @@ acc.OptInVersion__pc = System.Label.OptInVersionEmailOnly;
                
             }
            
-            if( acc.SMSOptIn__pc != oldAcc.SMSOptIn__pc && acc.SMSOptIn__pc != 'Opt-Out' && currentUser == 'Website1 Integration' && phoneChanged && acc.SMSOptIn__pc != 'Opt-In (Unverified)'){
-                acc.SMSOptIn__pc = oldAcc.SMSOptIn__pc;  
-            }
-            IF( (currentUser == 'Website1 Integration')&& acc.SMSOptIn__pc != 'Opt-Out' && !phoneChanged){
-                acc.SMSOptIn__pc = oldAcc.SMSOptIn__pc;
-            }
+            // Website1 now sends SMS consent on every Screen-2 request. Do not
+            // replace that submitted consent based on whether its mobile number
+            // changed; after-update evaluates the committed value for SFMC.
         }
     }
    

@@ -1,0 +1,22 @@
+public class ADC_DTP_Batch_LeadConvert implements Database.Batchable<SObject>
+{
+    public Database.QueryLocator start(Database.BatchableContext context)
+    {
+        return Database.getQueryLocator(system.label.LeadConvertQuery);
+    }
+    public void execute(Database.BatchableContext context, List<SObject> scope)
+    {
+        list<id> leadIdList = new list<id>();
+        for(SObject leadSObject : scope){
+            lead leadRec = new lead();
+            leadRec = (lead)leadSObject;
+            if(leadRec.Birthdate__c < date.today()){
+                leadIdList.add(leadRec.id);
+            }else if(leadRec.Birthdate__c == null){
+                leadIdList.add(leadRec.id);
+            }
+        }
+        ADC_DTP_Util_Lead.getAccount(leadIdList);
+    }
+    public void finish(Database.BatchableContext context) { }
+}

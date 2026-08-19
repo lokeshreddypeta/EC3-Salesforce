@@ -1,0 +1,151 @@
+UFP Regression Test Scenarios
+================================
+
+Scope
+-----
+This package covers:
+1. Day 1 Program Consent Date for a UFP Account that already has an eFSO card.
+2. Website1 SMS Double Opt-In when Screen 2 returns the same mobile number.
+3. The existing UFP regression: latest Screen 2 eligibility controls whether an
+   existing eCard is returned.
+
+The legacy ADC_DTP_WS_AccountCreate class and ADC_DTP_Util_Lead are not changed.
+Website-to-ESL field translation is outside this Apex test. The payloads below
+show the EC3/UFP field names after ESL mapping.
+
+1. Existing eFSO Account - populate missing Day 1 consent date
+--------------------------------------------------------------
+Preconditions
+- Execute as Website1 Integration.
+- Person Account already has a fulfilled, unexpired eFSO eCard.
+- Day_1_Program_Consent_Date__c is blank.
+- Account has the required current UFP eligibility data, or the payload below
+  supplies it. Use valid values for all organisation eligibility settings.
+- An Enrollment__c record exists for MyFreeStyle Program.
+
+Example Screen 2 payload
+{
+  "AccountId": "<existing-person-account-id>",
+  "Stage": "MFS2",
+  "AcquisitionProgram": "MyFreeStyle Program",
+  "DOB": "1958-09-09",
+  "Gender": "Female",
+  "insuranceType": "Commercial/Employer-Provided/Private",
+  "marketingOptIn": "Opt-In",
+  "EligiblitySelfCertification": "Yes",
+  "Day1ProgramConsent": "Opt-In",
+  "Day1ProgramEnrollmentSource": "Website",
+  "PreviousMeter": "FreeStyle Libre 3 system",
+  "ProductInterested": "FreeStyle Libre 3 Plus system"
+}
+
+Expected result
+- Day1ProgramStatus__c is Enrolled.
+- Day_1_Program_Consent_Date__c is populated with the current timestamp.
+- The date is not overwritten on a repeat request.
+- The standard Account Handler runs and all its existing automation remains active.
+- The valid eCard is returned only because the latest request is eligible.
+
+Expected response
+{
+  "SalesforceAccountID": "<existing-person-account-id>",
+  "Stage": "MFS2",
+  "FreeSensorOfferstatus": "Enrolled and Not Redeemed",
+  "Reissued": "false",
+  "eCard": "<existing fulfilled eCard details>",
+  "statusCode": "217",
+  "statusMessage": "Account Exists eCard created"
+}
+
+2. Existing Account - explicit SMS Double Opt-In with unchanged phone
+---------------------------------------------------------------------
+Preconditions
+- Execute as Website1 Integration (first name Website1).
+- Person Account has a valid PersonMobilePhone, for example 5551234567.
+- Existing SMSOptIn__pc is blank or Opt-Out.
+- Screen 1 has returned the existing phone to the website. Screen 2 returns that
+  exact phone together with the newly selected SMS opt-in value.
+
+Example Screen 2 payload
+{
+  "AccountId": "<existing-person-account-id>",
+  "Stage": "MFS2",
+  "AcquisitionProgram": "MyFreeStyle Program",
+  "phone": "5551234567",
+  "SMSOptIn": "Opt-In (Unverified)"
+}
+
+Expected result
+- PersonMobilePhone remains unchanged.
+- SMSOptIn__pc remains Opt-In (Unverified); the before-update handler does not
+  restore the old value.
+- The existing after-update Account Handler condition queues
+  ADC_DTP_USERSFMCApiController.sendSMSOptinDetails.
+- SFMC receives valid JSON with one messageText value, for example:
+  {"subscribers":[{"mobilenumber":"15551234567","subscriberkey":"<person-contact-id>"}],"shortCode":"<configured-short-code>","messageText":"<configured-opt-in-message>"}
+- The removed insert-time SMS auto-opt-in functionality remains disabled.
+
+3. Existing eCard - latest request is ineligible
+-------------------------------------------------
+Preconditions
+- Execute as Website1 Integration.
+- Person Account has a fulfilled, unexpired eFSO eCard and is currently
+  Enrolled and Not Redeemed.
+
+Example Screen 2 payload
+{
+  "AccountId": "<existing-person-account-id>",
+  "Stage": "MFS2",
+  "AcquisitionProgram": "MyFreeStyle Program",
+  "DOB": "1958-09-09",
+  "Gender": "Female",
+  "insuranceType": "Commercial/Employer-Provided/Private",
+  "marketingOptIn": "Opt-In",
+  "EligiblitySelfCertification": "Yes",
+  "Day1ProgramConsent": "Opt-In",
+  "PreviousMeter": "FreeStyle Libre 3 Plus system",
+  "ProductInterested": "FreeStyle Libre 3 Plus system"
+}
+
+Expected response
+{
+  "SalesforceAccountID": "<existing-person-account-id>",
+  "Stage": "MFS2",
+  "FreeSensorOfferstatus": "Ineligible",
+  "Reissued": null,
+  "eCard": null,
+  "statusCode": "226",
+  "statusMessage": "Account created and Not Eligible"
+}
+
+Additional expected checks
+- Existing eCard member, group, BIN, and expiration details are not returned.
+- No TrialCard or emergency eCard callout is made.
+- Account and Enrollment Stage persistence still occurs.
+
+4. New Lead conversion - supplied payload from QA
+-------------------------------------------------
+Use the Website-to-ESL-to-EC3 mapped values. In particular, ESL must map website
+zipCode to UFP primaryZipPostalCode and provide the state field used by EC3.
+
+Input values supplied by QA
+- acquisitionProgram: MyFreeStyle Program
+- day1ProgramConsent: Opt-In
+- day1ProgramEnrollmentSource: Website
+- dob: 1958-09-09
+- eligiblitySelfCertification: Yes
+- insuranceType: Commercial/Employer-Provided/Private
+- leadID: <unconverted-lead-id>
+- marketingOptIn: Opt-In
+- optInVersion: Email Only
+- previousMeter: FreeStyle Libre 3 system
+- productInterested: FreeStyle Libre 3 Plus system
+- stage: MFS2
+- zipCode: 90001
+
+Expected checks
+- Verify the EC3 payload contains primaryZipPostalCode and primaryStateProvince
+  after ESL mapping.
+- Verify the converted Account receives Lead.PrimaryMailingpostalcode__c through
+  ADC_DTP_Util_Lead.
+- Eligibility and TrialCard processing use the full EC3/ESL-mapped address.

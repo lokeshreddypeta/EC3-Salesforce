@@ -1,0 +1,304 @@
+/**
+********************************************************************************
+Apex Class Name -  ADC_DTP_CustomSettingSingleton
+Version - 1.0
+Created Date - Mar 1, 2017
+Function -
+           
+Division - ADS_DTP
+
+Modification Log :
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team        Mar 1, 2017        Original Version
+*********************************************************************************
+*/
+public without sharing class ADC_DTP_CustomSettingSingleton {
+    static{
+        ADC_Lib_DebugManager.push('Class :: ADC_DTP_CustomSettingSingleton' );
+    }
+
+    private static ADC_DTP_CustomSettingSingleton customSetting;
+    private Map<String,Values__c> valueMap;
+    private Map<String, FraudCheckParamsListSetting__c> FraudCheckParamsListSettingMap;
+    //private Map<String, eCardEligibilityListSetting__c> eCardEligibilityListSettingMap;
+    private Map<String, EligiblityCriteriaOverRideRole__c> eligiblityCriteriaOverRideRoleMap;
+    private Map<String, PromoCodeOverrideRole__c> PromoCodeOverrideroleMap;
+    private Map<String,AccountRatingOverRideRole__c> accountRatingOverRideRoleMap;
+    private Map<String,eCardStatus__c> eCardStatusMap;
+    private Map<String, RxRetrievalEligibilitySetting__c> rxEligibilityListSettingMap;
+    //private Map<String,eCardHeader__c> ecardSettingMap;
+    private Map<String,eCardProgramSetting__c> eCardProgramSettingMap;
+    private Map<String,eCardFailureCodes__c> eCardFailureCodesMap;
+    private Map<String,eCardEndpointSetting__c> ecardEndpointMap;
+    private Map<String,eCardKeyValue__c> eCardKeyValueMap;
+    private Map<String,MedvantxRxStatusMapSetting__c> MedvantxRxStatusMapSettingMap;
+    private Map<String,RxRStatusDescription__c> RxRStatusDescriptionSettingMap;
+    private Map<String,CountryStateListSetting__c> CountryStateListSettingMap;
+    private Map<String,DiabetesProfileMatrixListSetting__c> DiabetesProfileListSettingMap;
+    private Map<String,LibreProgramStatus__c> LibreProgramStatusMap;
+    private Map<String,HighValueFlagSearchOrder__c> HighValueFlagSearchOrderMap;
+    private Map<String,HighValueListSetting__c> HighValueListSettingMap;
+    private Map<String,TestingSupplierCategoryListSetting__c> TestingSupplierCategoryListSettingMap;
+    private Map<String,InsulinSupplierCategoryListSetting__c> InsulinSupplierCategoryListSettingMap;
+    private Map<String,GenderCalculationListSetting__c> GenderCalculationListSettingMap;
+    private Map<String,AccountLookupStatusCode__c> AccountLookupStatusCodeMap;
+    private Map<String, ProgramEligibilitySetting__c> ProgramEligibilitySettingMap;
+    private Map<String, CaseRulesListSetting__c> CaseRulesSettingMap;
+    //private Map<String,Configurable_Values__c> configurableSettingMap;
+    //private Map<String, MarketingOptInHelpTextSetting__c> MarketingOptInHelpTextSettingMap;
+    private Map<String, PreferredPharmacyList__c>   PreferredPharmacySettingMap;
+    private Map<String,PartnerRecordsOverrideConfiguration__c> PartnerRecordsOverrideMap ;
+    private Map<String,RxRDelayedCampaignSetting__c> RxRDelayedCampaignSettingMap ;
+    private Map<String,MarketoEmailListSetting__c> MarketoEmailListSettingMap;
+    private Map<String,Redemption_Status_Configuration__c> RedemptionStatusConfigurationMap;
+   
+    /**Constructor*/
+    private  ADC_DTP_CustomSettingSingleton(){
+        valueMap = new Map<String,Values__c>();
+        FraudCheckParamsListSettingMap = new Map<String, FraudCheckParamsListSetting__c>();
+        //eCardEligibilityListSettingMap = new Map<String, eCardEligibilityListSetting__c>();
+        eligiblityCriteriaOverRideRoleMap = new Map<String, EligiblityCriteriaOverRideRole__c>();
+        PromoCodeOverrideroleMap = new Map<String, PromoCodeOverrideRole__c> ();
+        accountRatingOverRideRoleMap = new Map<String,AccountRatingOverRideRole__c>();
+        eCardStatusMap = new Map<String,eCardStatus__c>();
+        rxEligibilityListSettingMap = new Map<String, RxRetrievalEligibilitySetting__c>();
+        //ecardSettingMap = new  Map<String,eCardHeader__c>();
+        eCardProgramSettingMap = new Map<String,eCardProgramSetting__c>();
+        eCardFailureCodesMap = new Map<String,eCardFailureCodes__c>();
+        ecardEndpointMap = new Map<String,eCardEndpointSetting__c>();
+        eCardKeyValueMap = new Map<String,eCardKeyValue__c>();
+        MedvantxRxStatusMapSettingMap = new Map<String,MedvantxRxStatusMapSetting__c>();
+        RxRStatusDescriptionSettingMap = new Map<String,RxRStatusDescription__c>();
+        CountryStateListSettingMap = new Map<String,CountryStateListSetting__c>();
+        DiabetesProfileListSettingMap = new Map<String,DiabetesProfileMatrixListSetting__c>();
+        LibreProgramStatusMap = new Map<String, LibreProgramStatus__c>();
+        HighValueFlagSearchOrderMap = new Map<String,HighValueFlagSearchOrder__c>();
+        HighValueListSettingMap = new Map<String,HighValueListSetting__c>();
+        TestingSupplierCategoryListSettingMap = new Map<String, TestingSupplierCategoryListSetting__c>();
+        InsulinSupplierCategoryListSettingMap = new Map<String, InsulinSupplierCategoryListSetting__c>();
+        GenderCalculationListSettingMap = new map<String,GenderCalculationListSetting__c>();
+        AccountLookupStatusCodeMap = new Map<String,AccountLookupStatusCode__c>();
+        ProgramEligibilitySettingMap = new Map<String, ProgramEligibilitySetting__c>();
+        CaseRulesSettingMap = new Map<String, CaseRulesListSetting__c>();
+        //configurableSettingMap = new Map<String,Configurable_Values__c>();
+        //MarketingOptInHelpTextSettingMap = new Map<String, MarketingOptInHelpTextSetting__c>();
+        PreferredPharmacySettingMap = new Map<String, PreferredPharmacyList__c>();
+        PartnerRecordsOverrideMap = new map<String,PartnerRecordsOverrideConfiguration__c>();
+        RxRDelayedCampaignSettingMap  = new map<string,RxRDelayedCampaignSetting__c>();
+        MarketoEmailListSettingMap = new Map<String, MarketoEmailListSetting__c>();
+        RedemptionStatusConfigurationMap = new Map<String,Redemption_Status_Configuration__c>();
+    }
+   
+    public static ADC_DTP_CustomSettingSingleton getInstance()
+    {
+        if(customSetting!=null)
+        {    
+            return customSetting;  
+        }
+        else
+        {
+            customSetting=new ADC_DTP_CustomSettingSingleton();
+            return customSetting;
+        }
+    }
+   
+    public Map<String,CaseRulesListSetting__c> getCaseRulesMap()
+    {
+        CaseRulesSettingMap = CaseRulesListSetting__c.getall();
+        return CaseRulesSettingMap;
+    }
+   
+    public Map<String,GenderCalculationListSetting__c> getGenderCalculationMap()
+    {
+        GenderCalculationListSettingMap = GenderCalculationListSetting__c.getall();
+        return GenderCalculationListSettingMap;
+    }
+   
+    public Map<String,DiabetesProfileMatrixListSetting__c> getDiabetesProfileList()
+    {
+        DiabetesProfileListSettingMap = DiabetesProfileMatrixListSetting__c.getall();
+        return DiabetesProfileListSettingMap;
+    }
+   
+    public Map<String,CountryStateListSetting__c> getCountryStateList()
+    {
+        CountryStateListSettingMap = CountryStateListSetting__c.getall();
+        return CountryStateListSettingMap;
+    }
+   
+    public Map<String,RxRStatusDescription__c> getRxRStatusDescription()
+    {
+        RxRStatusDescriptionSettingMap= RxRStatusDescription__c.getall();
+        return RxRStatusDescriptionSettingMap;
+    }
+   
+    public Map<String,eCardStatus__c> geteCardStatus()
+    {
+        eCardStatusMap = eCardStatus__c.getall();
+        return eCardStatusMap;
+    }
+   
+    public Map<String,RxRetrievalEligibilitySetting__c> getRxEligibilityListSetting()
+    {
+        rxEligibilityListSettingMap = RxRetrievalEligibilitySetting__c.getall();
+        return rxEligibilityListSettingMap;
+    }
+   
+    public Map<String,Values__c> getValues()
+    {
+        valueMap = Values__c.getall();
+        return valueMap;
+    }
+   
+   
+   
+    public Map<String, FraudCheckParamsListSetting__c> getFraudCheckParams()
+    {
+        FraudCheckParamsListSettingMap = FraudCheckParamsListSetting__c.getall();
+        return FraudCheckParamsListSettingMap;
+    }
+   
+/*    public Map<String,eCardEligibilityListSetting__c> geteCardEligibilityListSetting()
+    {
+        eCardEligibilityListSettingMap = eCardEligibilityListSetting__c.getall();
+        return eCardEligibilityListSettingMap;
+    }
+*/    
+    public Map<String,EligiblityCriteriaOverRideRole__c> getEligiblityCriteriaOverRideRolesListSetting()
+    {
+        eligiblityCriteriaOverRideRoleMap = EligiblityCriteriaOverRideRole__c.getAll();
+        return eligiblityCriteriaOverRideRoleMap;
+    }
+   
+    public Map<String, PromoCodeOverrideRole__c> getPromoCodeOverrideRoleListSetting()
+    {
+        PromoCodeOverrideroleMap = PromoCodeOverrideRole__c.getAll();
+        return PromoCodeOverrideroleMap;
+    }
+    public Map<String,AccountRatingOverRideRole__c> getAccountRatingOverRideRolesListSetting()
+    {
+       accountRatingOverRideRoleMap = AccountRatingOverRideRole__c.getAll();
+        return accountRatingOverRideRoleMap;
+    }
+   
+   
+    /*public Map<String,eCardHeader__c> geteCardHeaders()
+    {
+        ecardSettingMap = eCardHeader__c.getall();
+        return ecardSettingMap;
+    }
+    */
+    public Map<String,eCardProgramSetting__c> geteCardProgram()
+    {
+        eCardProgramSettingMap = eCardProgramSetting__c.getall();
+        return eCardProgramSettingMap;
+    }
+   
+     public Map<String,eCardFailureCodes__c> geteCardFailureCodes()
+    {
+        eCardFailureCodesMap = eCardFailureCodes__c.getall();
+        return eCardFailureCodesMap;
+    }
+   
+    public Map<String,eCardEndpointSetting__c> geteCardEndpointSetting()
+    {
+        ecardEndpointMap = eCardEndpointSetting__c.getall();
+        return ecardEndpointMap;
+    }
+   
+    public Map<String,eCardKeyValue__c> geteCardKeyValue()
+    {
+        eCardKeyValueMap = eCardKeyValue__c.getall();
+        return eCardKeyValueMap;
+    }
+   
+    public Map<String,MedvantxRxStatusMapSetting__c> getMedvantxRxStatusMapSetting()
+    {
+        MedvantxRxStatusMapSettingMap = MedvantxRxStatusMapSetting__c.getall();
+        return MedvantxRxStatusMapSettingMap;
+    }
+   
+    public Map<String, LibreProgramStatus__c> getLibreProgramSetting()
+    {
+        LibreProgramStatusMap = LibreProgramStatus__c.getall();
+        return LibreProgramStatusMap;
+    }
+   
+    public Map<String,HighValueFlagSearchOrder__c> getHighValueFlagSearchOrder()
+    {
+        HighValueFlagSearchOrderMap = HighValueFlagSearchOrder__c.getAll();
+        return HighValueFlagSearchOrderMap;
+    }
+   
+    public Map<String,HighValueListSetting__c> getHighValueListSetting()
+    {
+        HighValueListSettingMap = HighValueListSetting__c.getAll();
+        return HighValueListSettingMap;
+    }
+   
+    public Map<String,TestingSupplierCategoryListSetting__c>  getTestingSupplierCategoryListSetting()
+    {
+        TestingSupplierCategoryListSettingMap = TestingSupplierCategoryListSetting__c.getAll();
+        return TestingSupplierCategoryListSettingMap;
+    }
+   
+    public Map<String,InsulinSupplierCategoryListSetting__c>  getInsulinSupplierCategoryListSetting()
+    {
+        InsulinSupplierCategoryListSettingMap = InsulinSupplierCategoryListSetting__c.getAll();
+        return InsulinSupplierCategoryListSettingMap;
+    }
+   
+    public Map<String,AccountLookupStatusCode__c> getAccountLookupStatusCode()
+    {
+        AccountLookupStatusCodeMap = AccountLookupStatusCode__c.getAll();
+        return AccountLookupStatusCodeMap;
+    }
+   
+    public Map<String, ProgramEligibilitySetting__c> getProgramEligibilitySetting()
+    {
+        ProgramEligibilitySettingMap = ProgramEligibilitySetting__c.getAll();
+        return ProgramEligibilitySettingMap;
+    }
+   
+    public Map<String,Configurable_Values__c> getConfigurableValues(){
+        return Configurable_Values__c.getAll();
+    }
+   
+    /*public Map<String, MarketingOptInHelpTextSetting__c> getMarketingOptInHelpTextSetting()
+    {
+        MarketingOptInHelpTextSettingMap = MarketingOptInHelpTextSetting__c.getAll();
+        return MarketingOptInHelpTextSettingMap;
+    }
+    */
+    public Map<String, PreferredPharmacyList__c> getPreferredPharmacyList()
+    {
+        PreferredPharmacySettingMap = PreferredPharmacyList__c.getAll();
+        return PreferredPharmacySettingMap;
+    }
+   
+    public Map<String,RxRDelayedCampaignSetting__c> getRxRDelayedCampaignSettingMap()
+    {
+        RxRDelayedCampaignSettingMap = RxRDelayedCampaignSetting__c.getall();
+        return RxRDelayedCampaignSettingMap;
+    }
+   
+   
+    public Map<String, PartnerRecordsOverrideConfiguration__c> getOverrideConfigFields(){
+        PartnerRecordsOverrideMap = PartnerRecordsOverrideConfiguration__c.getAll();
+        return PartnerRecordsOverrideMap ;
+    }
+   
+    public Map<String, MarketoEmailListSetting__c> getMarketoEmailListSetting(){
+        MarketoEmailListSettingMap = MarketoEmailListSetting__c.getAll();
+        return MarketoEmailListSettingMap;
+    }
+   
+    public Map<String, Redemption_Status_Configuration__c> getRedemptionStatusConfigurationSetting(){
+        RedemptionStatusConfigurationMap = Redemption_Status_Configuration__c.getAll();
+        return RedemptionStatusConfigurationMap;
+    }
+   
+}//End ADC_DTP_CustomSettingSingleton

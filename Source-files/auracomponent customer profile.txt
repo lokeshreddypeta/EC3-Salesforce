@@ -1,0 +1,138 @@
+
+<aura:component implements="flexipage:availableForRecordHome,force:lightningQuickActionWithoutHeader,force:hasRecordId"
+                controller="ADC_DTP_CustomerProfileCtrl">
+   
+    <aura:attribute name="acc" type="Account"/>
+    <aura:attribute name="accName" type="String" default="N/A"/>
+    <aura:handler name="init" value="{!this}" action="{!c.doInit}" />
+    <aura:handler event="force:refreshView" action="{!c.doInit}" />
+    <lightning:layout>
+        <lightning:layoutItem padding="around-small">
+            <div class="slds-col">
+                <ui:outputText class="fontSizeClass" value="Marketing Opt-In" />
+                <ui:outputRichText value="{!v.acc.MarketingOptInIndicator__pc}"/>
+                <ui:outputText value="{!v.acc.MarketingOptIn__pc}" />
+            </div>
+        </lightning:layoutItem>
+        <lightning:layoutItem padding="around-small">
+            <div class="slds-col slds-p-left--small hide"
+                 aura:id="esaving">
+                <ui:outputText class="fontSizeClass" value="14 day eSavings Status" />
+                <ui:outputRichText value="{!v.acc.E_Savings_Status_Indicator__c}"/>
+                <ui:outputText value="{!v.acc.eSavingsEnrollmentStatus__c}" />            
+            </div>
+        </lightning:layoutItem>
+                 <lightning:layoutItem padding="around-small">
+             <div class="slds-col slds-p-left--small hide"
+             aura:id="Day1">
+            <ui:outputText class="fontSizeClass" value="MyFreeStyle Program Status" />
+            <ui:outputRichText value="{!v.acc.DayoneProgramStatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.Day1ProgramStatus__c}" />            
+        </div>
+        </lightning:layoutItem>
+          <lightning:layoutItem padding="around-small">
+            <div class="slds-col slds-p-left--small hide"
+             aura:id="FreeSensor">
+            <ui:outputText class="fontSizeClass" value="eFSO Status" />
+            <ui:outputRichText value="{!v.acc.FreeSensorOfferstatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.FreeSensorOfferstatus__c}" />            
+        </div>
+        </lightning:layoutItem>
+    </lightning:layout>
+     <lightning:layout>
+        <lightning:layoutItem padding="around-small">
+         <aura:if isTrue="{!v.acc.CustomerType__pc=='Patient'}">  
+            <div class="slds-col"
+             aura:id="FSL2Esaving">
+            <ui:outputText class="fontSizeClass" value="FSL2 eSavings Status" />
+            <ui:outputRichText value="{!v.acc.FSL2EsavingProgramStatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.FSL2EnrollmentStatus__c}" />            
+        </div>
+          </aura:if>
+        </lightning:layoutItem>
+         <lightning:layoutItem padding="around-small">
+<aura:if isTrue="{!v.acc.CustomerType__pc=='Patient'}">
+        <div class="slds-col"
+             aura:id="FSL2PlusEsaving">
+            <ui:outputText class="fontSizeClass" value="FSL2 Plus eSavings Status" />
+            <ui:outputRichText value="{!v.acc.FSL2PlusEsavingProgramStatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.FSL2_Plus_Enrollment_Status__c}" />            
+        </div>
+</aura:if>
+ </lightning:layoutItem>
+ 
+    <aura:if isTrue="{!v.acc.CustomerType__pc=='Minor'}">
+          <lightning:layoutItem padding="around-small">
+            <div class="slds-col"
+             aura:id="FSL2PlusDependent">
+            <ui:outputText class="fontSizeClass" value="FSL2 Plus Dependent Status" />
+            <ui:outputRichText value="{!v.acc.FSL2PlusDependentProgramStatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.FSL2_Plus_Enrollment_Status_Dependent__c}" />            
+        </div>
+        </lightning:layoutItem>
+
+         </aura:if>
+        <aura:if isTrue="{!v.acc.CustomerType__pc=='Minor'}">
+          <lightning:layoutItem padding="around-small">
+            <div class="slds-col"
+             aura:id="FSL2Dependent">
+            <ui:outputText class="fontSizeClass" value="FSL2 Dependent Status" />
+            <ui:outputRichText value="{!v.acc.FSL2DependentProgramStatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.FSL2_Dependent_Enrollment_Status__c}" />            
+        </div>
+        </lightning:layoutItem>
+         </aura:if>
+         
+         <!-- Added by Lokesh for FSL3 Changes date on 01-July-2022 // START // -->
+         <aura:if isTrue="{!v.acc.CustomerType__pc=='Patient'}">
+         <lightning:layoutItem padding="around-small">
+            <div class="slds-col slds-p-left--small hide"
+             aura:id="FSL3">
+            <ui:outputText class="fontSizeClass" value="FSL3 eSavings Status" />
+            <ui:outputRichText value="{!v.acc.FSL3_eSavingsStatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.FSL3EnrollmentStatus__c}" />            
+        </div>        
+        </lightning:layoutItem>
+         </aura:if>
+         
+         <!-- santhosh start for fsl3 plus adult -->
+         <aura:if isTrue="{!v.acc.CustomerType__pc=='Patient'}">
+            <lightning:layoutItem padding="around-small">
+                <div class="slds-col"
+                     aura:id="FSL3Plus">
+                    <ui:outputText class="fontSizeClass" value="FSL3 Plus eSavings Status" />
+                    <ui:outputRichText value="{!v.acc.FSL3_Plus_eSavingsStatusIndicator__c}"/>
+                    <ui:outputText value="{!v.acc.FSL3_Plus_Enrollment_Status__c}" />            
+                </div>        
+            </lightning:layoutItem>
+        </aura:if>
+        <!--  santhosh end for fsl3 plus adult -->
+
+        <aura:if isTrue="{!v.acc.CustomerType__pc=='Minor'}">
+          <lightning:layoutItem padding="around-small">
+            <div class="slds-col"
+             aura:id="FSL3Dependent">
+            <ui:outputText class="fontSizeClass" value="FSL3 Dependent Status" />
+            <ui:outputRichText value="{!v.acc.FSL3_DependentProgramStatusIndicator__c}"/>
+            <ui:outputText value="{!v.acc.FSL3_Dependent_Enrollment_Status__c}" />            
+        </div>
+        </lightning:layoutItem>
+         </aura:if>
+         <!-- Added by Lokesh for FSL3 Changes date on 01-July-2022 // END // -->
+         
+         <!-- santhosh start for fsl3 plus dependent -->
+         <aura:if isTrue="{!v.acc.CustomerType__pc=='Minor'}">
+            <lightning:layoutItem padding="around-small">
+                <div class="slds-col"
+                     aura:id="FSL3PlusDependent">
+                    <ui:outputText class="fontSizeClass" value="FSL3 Plus Dependent Status" />
+                    <ui:outputRichText value="{!v.acc.FSL3Plus_DependentProgramStatusIndicator__c}"/>
+                    <ui:outputText value="{!v.acc.FSL3_Plus_Dependent_Enrollment_Status__c}" />            
+                </div>
+            </lightning:layoutItem>
+        </aura:if>
+          <!-- santhosh end for fsl3 plus dependent -->
+                 
+
+    </lightning:layout>
+</aura:component>

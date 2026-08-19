@@ -1,0 +1,74 @@
+/*
+ *********************************************************************************
+Apex Class Name - ADC_Lib_Factory_TriggerHandler
+Version - 1.0
+Created Date - Feb 17, 2017
+Function - Library Class that provides Sobject Handler from Custom Settings, 
+            
+Division - ADC_DTP
+
+Modification Log : 
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team          20/02/2017        Original Version
+* -------------------     ------------         -----------------------
+* Cognizant Team          06/04/2017        Implement the logic for switch of 
+                        particuler Handler
+*********************************************************************************
+*/
+public with sharing class ADC_Lib_Factory_TriggerHandler {
+    
+        //Fetch all the registered handler from Custom Setting
+        static Map<String, RegisteredHandlerList__c> registeredHandlerMap = RegisteredHandlerList__c.getAll();
+               
+       /**
+       *@description Create Handler based on SobjectType
+       *@param  Schema.sObjectType
+       *@return void
+       **/
+        public static void createHandler(Schema.sObjectType soType)
+        {
+            String sObjectName = String.valueof(soType);
+            System.debug(Logginglevel.INFO,sObjectName);
+            if(!registeredHandlerMap.containsKey( sObjectName ))
+            {
+                throw new ADC_LIB_Factory_Exception('No Trigger Handler registered for Object Type: ' + soType);
+            }
+            RegisteredHandlerList__c registerHandler =  registeredHandlerMap.get(sObjectName);
+            Type classType = Type.forName(registerHandler.Handler_Name__c);
+            ADC_Lib_TriggerHandler handler = (ADC_Lib_TriggerHandler)classType.newInstance();
+           
+            if(ApplicationSwitch__c.getValues(System.Label.EC3).ExecuteTrigger__c && registerHandler.isActive__c)
+                 execute(handler);
+        }//END CreateHandler
+   
+       /**
+       *@description execute Handler based 
+       *@param  ADC_Lib_TriggerHandler
+       *@return void
+       **/
+        private static void execute(ADC_Lib_TriggerHandler handler)
+        {
+            if(trigger.isBefore && trigger.isInsert)
+                 handler.isBeforeInsert();
+            
+            if(trigger.isBefore && Trigger.isUpdate)
+                 handler.isBeforeUpdate();
+                 
+            if(trigger.isBefore && Trigger.isDelete)
+                 handler.isBeforeDelete();   
+                 
+            if(trigger.isAfter && Trigger.isInsert)
+                 handler.isAfterInsert();    
+             
+            if(trigger.isAfter && Trigger.isUpdate)
+                 handler.isAfterUpdate();   
+             
+            if(trigger.isAfter && Trigger.isDelete)
+                 handler.isAfterDelete();  
+
+        }//END Execute
+        
+}//END Class

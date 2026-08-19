@@ -1,0 +1,831 @@
+/**
+******************************************************************************
+Apex Class Name - ADC_DTP_eCardFulfillmentHandler
+Version - 1.0
+Created Date - Feb 17, 2017
+Function - Trigger handler for eCardFulfillmentRequest__c
+
+Division – ADC_DTP
+
+Modification Log :
+--------------------------------------------------------------------------------
+
+* Developer               Date                 Description
+* -------------------     ------------         -----------------------
+* Cognizant Team        02/17/2017           Original Version
+**********************************************************************************
+*/
+
+public class ADC_DTP_eCardFulfillmentHandler implements ADC_Lib_TriggerHandler{
+   
+    static final String CONNECTION_NAME = System.Label.ConnectionName;
+   
+    static {
+        ADC_Lib_DebugManager.push('Class :: ADC_DTP_eCardFulfillmentHandler');
+    }
+   
+    /**
+*@description constructor
+*/
+    public ADC_DTP_eCardFulfillmentHandler() {}
+   
+    /**
+*@description: To handle After Insert trigger for eCardFulfillmentRequest__c
+*@return: void
+**/
+    public static void isAfterInsert() {
+        setECardSatus(Trigger.new);
+        //addAccToCampaign(Trigger.new);
+        //
+        //if( !ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser())
+        // {
+        //pushtoPartnerRecordStaging(trigger.new);
+        // }  
+    }
+   
+    /**
+*@description: To handle After Update trigger for eCardFulfillmentRequest__c
+*@return: void
+**/
+    public static void isAfterUpdate() {
+        system.debug('trigger ran**********');
+        setECardSatus(Trigger.new);      
+       
+    }
+   
+    /**
+*@description: To handle After Delete trigger for eCardFulfillmentRequest__c
+*@return: void
+**/
+    public static void isAfterDelete() {}
+   
+    /**
+*@description: To handle Before Insert trigger for eCardFulfillmentRequest__c
+*@return: void
+**/
+   
+   
+    public static void isBeforeInsert() {
+        updateeCardLastDateOnInsert(Trigger.new);
+        populateParentAccount(Trigger.new);
+        presetFulfillmentMethodAndType(trigger.new);
+        updateeCardProgramCode(Trigger.new);
+        setExternalSystemName(Trigger.new);
+        updateEcardFulfilledforWebsite(Trigger.new); //added on 17/03/2023 by sudheer for eRx 2.0
+       
+        //getExistingCardWithMemebrId(Trigger.new);
+       
+        String userFirstName = UserInfo.getFirstName();
+        String userLastName = UserInfo.getLastName();
+        if (((userFirstName != null) && userFirstName == 'Connection' && (userLastName != null) && userLastName == 'User')||((userFirstName != null) && userFirstName == 'ADC' && (userLastName != null) && userLastName == 'InformaticaUnity')) {
+           
+           
+            ADC_DTP_Util_Integrations.establishECardConnectionWithParent(Trigger.new);
+        }
+    }
+   
+    /**
+*@description: To handle Before Update trigger for eCardFulfillmentRequest__c
+*@return: void
+**/
+    public static void isBeforeUpdate() {
+        //Jagannath Nayak - Added condition for Informatica user and Created a flow called "UpdateEcardLastUpdatedDateOnAccount" for this functionality)
+        if(userinfo.getFirstName() != 'Informatica' && userinfo.getLastName() != 'User'){
+            updateeCardLastDateOnUpdate();
+        }
+        //getExistingCardWithMemebrId(Trigger.new);
+        //updateeCardProgramCode(Trigger.new);
+        String userFirstName = UserInfo.getFirstName();
+        String userLastName = UserInfo.getLastName();
+        if (((userFirstName != null) && userFirstName == 'Connection' && (userLastName != null) && userLastName == 'User')||((userFirstName != null) && userFirstName == 'ADC' && (userLastName != null) && userLastName == 'InformaticaUnity')) {
+           
+            ADC_DTP_Util_Integrations.processConnectionFieldUpdates(Trigger.oldMap, Trigger.newMap);
+            ADC_DTP_Util_Integrations.establishECardConnectionWithParent(Trigger.new);
+        }
+    }
+   
+    /**
+*@description: To handle Before Delete trigger for eCardFulfillmentRequest__c
+*@return: void
+**/
+    public static void isBeforeDelete() {}
+   
+    /**
+*@description: To update eSavingsEnrollmentStatus and eSampleEnrollmentStatus on assigning eCard
+*@param: Map<Id, sObject> newECardMap
+*@return: void
+**/
+    @TestVisible
+    private static void setECardSatus(List < eCardFulfillmentRequest__c > newECardList) {
+        Set < Account > accountUpdateSet = new Set < Account > ();
+        ADC_Lib_DebugManager.push('Method :: setECardSatus');
+        try {
+            Id eCardRecordTypeId = Schema.SObjectType.eCardFulfillmentRequest__c.getRecordTypeInfosByName().get(System.Label.eCardRecordTypeIntermittent).getRecordTypeId();
+           
+            Account tempAccount = [Select Id,CustomerType__pc,Product_Type__pc,Product_Interested__c,Age__pc,Day1EmailCode__pc,PersonMailingState from Account Where Id=:newECardList[0].Account__c LIMIT 1];
+            //Id eSampleeCardRecordTypeId = Schema.SObjectType.eCardFulfillmentRequest__c.getRecordTypeInfosByName().get(System.Label.eSampleeCardRecordTypeId).getRecordTypeId();
+            Map < Id, Account > acntEcardMap = new Map < Id, Account > ();
+            Map<Id, eCardFulfillmentRequest__c> oldeCards = (Map<Id, eCardFulfillmentRequest__c>) Trigger.OldMap;
+           
+            for (eCardFulfillmentRequest__c ecard: newECardList) {
+                if((Trigger.IsInsert && ecard.RecordTypeId != eCardRecordTypeId)
+                   || (Trigger.isUpdate && oldeCards.get(ecard.Id).recordTypeId == eCardRecordTypeId))
+                {
+                    if (eCard.ReissueCount__c == 0 || String.isBlank(eCard.ParentECard__c)) //If eCard is not the one
+                        //which is created on re-issueing an existing eCard
+                    {
+                        // Customer is eligible for both eSaving and eSample cards and creates eCard with type=eSavings and eSample
+                        Account updatedAcc = new Account();
+                        if (eCard.eCardType__c == System.Label.eSavings_eSample && eCard.MemberID__c != '' && eCard.MemberID__c != null) {
+                            //&& eCard.ParentAccountReferredById__c == null
+                            //System.debug('______------- Both eSaving and eSample card selected');
+                           
+                            updatedAcc.Id = eCard.Account__c;
+                            updatedAcc.eSavingsEnrollmentStatus__c = System.Label.EnrolledandNotRedeemed;
+                            updatedAcc.eSampleEnrollmentStatus__c = System.Label.EnrolledandNotRedeemed;
+                            updatedAcc.CustomerDeclinedeSampleOffer__pc = false;
+                            updatedAcc.CustomerDeclinedeSavingsOffer__pc = false;
+                           
+                        }
+                        // Customer Customer is eligible for both eSaving and eSample cards but creates eCard with type = eSample
+                        else if (eCard.eCardType__c == System.Label.eSample && eCard.MemberID__c != '' && eCard.MemberID__c != null) {
+                            //&& eCard.ParentAccountReferredById__c == null
+                            //System.debug('______------- Both eSample card selected');
+                            updatedAcc.Id = eCard.Account__c;
+                            updatedAcc.eSampleEnrollmentStatus__c = System.Label.EnrolledandNotRedeemed;
+                            updatedAcc.CustomerDeclinedeSampleOffer__pc = false;
+                            if (eCard.eCardOverrideReason__c == System.Label.CustomerDeclined || test.isRunningTest()) {
+                                updatedAcc.CustomerDeclinedeSavingsOffer__pc = true;
+                                updatedAcc.eSavingsDeclineReasoncode__c = eCard.eCardOverrideDescription__c;
+                                updatedAcc.eSavingsEnrollmentStatus__c = System.Label.EligibleandDeclined;
+                            }
+                        }
+                       
+                        // Customer Customer is eligible for both eSaving and eSample cards but creates eCard with type = eSaving
+                        else if (eCard.eCardType__c == System.Label.eSaving && eCard.MemberID__c != '' && eCard.MemberID__c != null) {
+                            //&& eCard.ParentAccountReferredById__c == null
+                            //System.debug('______------- Both eSaving card selected');
+                            updatedAcc.Id = eCard.Account__c;
+                            if(tempAccount.Product_Type__pc == 'FSL 2'){
+                                if(tempAccount.CustomerType__pc == System.Label.AccountTypeCaregiverMinor){
+                                    updatedAcc.FSL2_Dependent_Enrollment_Status__c = System.Label.EnrolledandNotRedeemed;
+                                }else{
+                                    updatedAcc.FSL2EnrollmentStatus__c = System.Label.EnrolledandNotRedeemed;
+                                }
+                               
+                                }
+                            //Added By Lokesh for FSL3 Date 07-July-2022
+                               
+                            else if(tempAccount.Product_Type__pc == 'FSL 3'){
+                                if(tempAccount.CustomerType__pc == System.Label.AccountTypePersonAccountforMinor){
+                                    updatedAcc.FSL3_Dependent_Enrollment_Status__c = System.Label.EnrolledandNotRedeemed;
+                                }else{
+                                    updatedAcc.FSL3EnrollmentStatus__c = System.Label.EnrolledandNotRedeemed;
+                                }
+                                //End
+                                //Added by Santhosh for FSL3 Plus oct-04-2024
+                            }else if(tempAccount.Product_Type__pc == 'FSL 3 Plus'){
+                                if(tempAccount.CustomerType__pc == System.Label.AccountTypePersonAccountforMinor){
+                                    updatedAcc.FSL3_Plus_Dependent_Enrollment_Status__c = System.Label.EnrolledandNotRedeemed;
+                                }else{
+                                    updatedAcc.FSL3_Plus_Enrollment_Status__c = System.Label.EnrolledandNotRedeemed;
+                                }
+                               
+                        //Eligibility_for_Marketo_Sync__pc commented by Lokesh As requested by Rahul DATE-06/Jun/2022
+                              //  updatedAcc.Eligibility_for_Marketo_Sync__pc = true;
+                            }else if(tempAccount.Product_Type__pc == 'FSL 2 Plus'){
+                                if(tempAccount.CustomerType__pc == System.Label.AccountTypePersonAccountforMinor){
+                                    updatedAcc.FSL2_Plus_Enrollment_Status_Dependent__c = System.Label.EnrolledandNotRedeemed;
+                                }else{
+                                    updatedAcc.FSL2_Plus_Enrollment_Status__c = System.Label.EnrolledandNotRedeemed;
+                                }                                
+                                }else if(tempAccount.Product_Type__pc == '14 day'){
+                                updatedAcc.eSavingsEnrollmentStatus__c = System.Label.EnrolledandNotRedeemed;
+                            }
+                           
+                            updatedAcc.CustomerDeclinedeSavingsOffer__pc = false;
+                            if (eCard.eCardOverrideReason__c == System.Label.CustomerDeclined) {
+                                updatedAcc.CustomerDeclinedeSampleOffer__pc = true;
+                                updatedAcc.eSampleDeclineReasoncode__c = eCard.eCardOverrideDescription__c;
+                                updatedAcc.eSampleEnrollmentStatus__c = System.Label.EligibleandDeclined;
+                            }
+                            // Added for 14Day reader program
+                        }
+                        else if (eCard.eCardType__c == System.Label.eFSVeCard && eCard.MemberID__c != '' && eCard.MemberID__c != null) {
+                            updatedAcc.Id = eCard.Account__c;
+                            updatedAcc.eSVPEnrollmentStatus__c = System.Label.EnrolledandNotRedeemed;
+                            updatedAcc.CustomerDeclinedeSavingsOffer__pc = false;
+                            if (eCard.eCardOverrideReason__c == System.Label.CustomerDeclined) {
+                                updatedAcc.CustomerDeclinedeSampleOffer__pc = true;
+                                updatedAcc.eSampleDeclineReasoncode__c = eCard.eCardOverrideDescription__c;
+                            }
+                        }
+                        else if (eCard.eCardType__c == 'eFSO' && eCard.MemberID__c != '' && eCard.MemberID__c != null) {
+                            updatedAcc.Id = eCard.Account__c;
+                            updatedAcc.FreeSensorOfferstatus__c = System.Label.EnrolledandNotRedeemed;
+                            updatedAcc.Day1ProgramConsent__pc = System.Label.Opt_in;
+                            updatedAcc.Day1ProgramStatus__c = System.Label.Enrolled;
+                            //system.debug('tempAccount.Are_you_IOS_user__pc'+tempAccount.Are_you_IOS_user__pc);
+                            /*if(tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && tempAccount.Are_you_IOS_user__pc == 'No' && tempAccount.Are_you_IOS_user__pc != null){
+updatedAcc.Day1EmailCode__pc = '3B';
+}else if(tempAccount.Product_Interested__c == 'FreeStyle Libre 14 day system'){
+updatedAcc.Day1EmailCode__pc = '3A';
+}
+else if(tempAccount.Are_you_IOS_user__pc != null && tempAccount.Are_you_IOS_user__pc == 'Yes'){
+updatedAcc.Day1EmailCode__pc = '3C';
+}*/
+                            //IOS check removed by Erich for MFS Optimization
+                           
+                            // Added By Lokesh For Day 1 Email Code as 4D Requested By Erich on Apr-29-2022  
+                                                     
+                            Map<String, States_for_eFSO_eCards__c> countries = States_for_eFSO_eCards__c.getAll();
+                            List<String> countryNames = new List<String>();
+                            countryNames.addAll(countries.keySet());
+                            List<String> stateName = new List<String>();
+                            for (String countryName : countryNames) {
+                                States_for_eFSO_eCards__c country = countries.get(countryName);
+                                stateName.add(country.States__c);
+                            }
+                            System.debug('tempAccount.Product_Interested__c==>'+tempAccount.Product_Interested__c);
+                            System.debug('tempAccount.Age__pc==>'+tempAccount.Age__pc);
+                            System.debug('tempAccount.Day1EmailCode__pc==>'+tempAccount.Day1EmailCode__pc);
+                            System.debug('userinfo.getFirstName()==>'+userinfo.getFirstName());
+                         //   if(stateName.contains(tempAccount.PersonMailingState)){
+                            if(tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && stateName.contains(tempAccount.PersonMailingState) && tempAccount.Age__pc > 18 && tempAccount.Day1EmailCode__pc == null &&  userinfo.getFirstName() != 'Website1')
+                            {
+                                updatedAcc.Day1EmailCode__pc = '4D';
+                            }
+                            else if(tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && tempAccount.Age__pc > 18  && stateName.contains(tempAccount.PersonMailingState) && eCard.ReissueCount__c > 0  &&  userinfo.getFirstName() != 'Website1')
+                            {
+                                updatedAcc.Day1EmailCode__pc = '4D';
+                            }
+                           
+                            //   }
+                            else if (tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && tempAccount.Age__pc > 4 && tempAccount.Day1EmailCode__pc == null &&  userinfo.getFirstName() != 'Website1')
+                            {
+                                updatedAcc.Day1EmailCode__pc = '4B';
+                            }
+                            //Lokesh End
+                           
+                            // Added by Santhosh for Day 1 Email code 5B and 5D requested by Erich on Sep 7 2022
+                            if(tempAccount.Product_Interested__c == 'FreeStyle Libre 3 system' && stateName.contains(tempAccount.PersonMailingState) && tempAccount.Age__pc > 18 && tempAccount.Day1EmailCode__pc == null &&  userinfo.getFirstName() != 'Website1')
+                            {
+                                updatedAcc.Day1EmailCode__pc = '5D';
+                            }
+                            else if(tempAccount.Product_Interested__c == 'FreeStyle Libre 3 system' && tempAccount.Age__pc > 18  && stateName.contains(tempAccount.PersonMailingState) && eCard.ReissueCount__c > 0  &&  userinfo.getFirstName() != 'Website1')
+                            {
+                                updatedAcc.Day1EmailCode__pc = '5D';
+                            }
+                           
+                            //   }
+                            else if (tempAccount.Product_Interested__c == 'FreeStyle Libre 3 system' && tempAccount.Age__pc > 4 && tempAccount.Day1EmailCode__pc == null &&  userinfo.getFirstName() != 'Website1')
+                            {
+                                updatedAcc.Day1EmailCode__pc = '5B';
+                            }
+                            //Santhosh End
+                           
+                            /* //Commented out by Erich: 14day and FSL2 free reader have been retired
+else if(tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && tempAccount.Are_you_IOS_user__pc == 'No' /*m&& (tempAccount.Age__pc > 4 && tempAccount.Age__pc < 18))
+{
+updatedAcc.Day1EmailCode__pc = '4C';
+}
+else if(tempAccount.Product_Interested__c == 'FreeStyle Libre 14 day system' && tempAccount.Are_you_IOS_user__pc == 'No'){
+updatedAcc.Day1EmailCode__pc = '4A';
+}
+*/
+                            //updatedAcc.AcquisitionProgram__c = 'MyFreeStyle Program';  
+                           
+                            updatedAcc.CustomerDeclinedeSavingsOffer__pc = false;
+                            if (eCard.eCardOverrideReason__c == System.Label.CustomerDeclined) {
+                                updatedAcc.CustomerDeclinedeSampleOffer__pc = true;
+                                updatedAcc.eSampleDeclineReasoncode__c = eCard.eCardOverrideDescription__c;
+                            }
+                        }
+                        else if (eCard.eCardType__c == System.Label.eFROeCard && eCard.MemberID__c != '' && eCard.MemberID__c != null) {
+                            //&& eCard.ParentAccountReferredById__c == null
+                            //System.debug('______------- Both eSaving card selected');
+                            updatedAcc.Id = eCard.Account__c;
+                            updatedAcc.X14_Day_eSample_Enrollment_Status__c = System.Label.EnrolledandNotRedeemed;
+                            updatedAcc.eFROStatusAuto__c = System.Label.EnrolledandNotRedeemed;
+                            String userFirstName = UserInfo.getFirstName();
+                            String userLastName = UserInfo.getLastName();
+                            if (
+                                ((userFirstName!=null) && userFirstName != system.label.WebsiteUserFirstName
+                                 && (userLastName!=null) && userLastName != system.label.WebsiteUserlastName)
+                                && ((userFirstName!=null) && userFirstName != system.label.InformaticaUserFirstName
+                                    && (userLastName!=null) && userLastName != system.label.InformaticaUserLastName)
+                                && (!ADC_DTP_Util_PartnerNetworkRecordHelper.isS2SConnectionUser())) {
+                                    updatedAcc.AcquisitionProgram__c = System.Label.eFROAcquisitionProgStatus;
+                                }
+                            updatedAcc.CustomerDeclined14DayeSampleOffer__pc = false;
+                            /*if (eCard.eCardOverrideReason__c == System.Label.CustomerDeclined) {
+updatedAcc.CustomerDeclinedeSampleOffer__pc = true;
+updatedAcc.eSampleDeclineReasoncode__c = eCard.eCardOverrideDescription__c;
+updatedAcc.eSampleEnrollmentStatus__c = System.Label.EligibleandDeclined;
+updatedAcc.CustomerDeclinedeSavingsOffer__pc = true;
+updatedAcc.eSavingsDeclineReasoncode__c = eCard.eCardOverrideDescription__c;
+updatedAcc.eSavingsEnrollmentStatus__c = System.Label.EligibleandDeclined;
+}*/
+                            // Added for 14Day reader program
+                        } else {
+                            updatedAcc = null;
+                        }
+                        if (updatedAcc != null) {
+                            accountUpdateSet.add(updatedAcc);
+                        }
+                    }
+                    //Lines are added By Lokesh as requested per Rahul.A for day1 email code adjustments Date: 23-02-2022
+                    else if (eCard.ReissueCount__c > 0)
+                    {
+                        system.debug('ReissueCount-Lokesh' + eCard.ReissueCount__c);
+                        if(eCard.MemberID__c != '' && eCard.MemberID__c != null)
+                        {
+                            Account UpdatedAcc1 = new Account();
+                            UpdatedAcc1.Id = eCard.Account__c;
+                           
+                             // Added By Lokesh For Day 1 Email Code as 4D Requested By Erich on Apr-29-2022  
+                           
+                           
+                             Map<String, States_for_eFSO_eCards__c> countries = States_for_eFSO_eCards__c.getAll();
+                            List<String> countryNames = new List<String>();
+                            countryNames.addAll(countries.keySet());
+                            List<String> stateName = new List<String>();
+                            for (String countryName : countryNames) {
+                                States_for_eFSO_eCards__c country = countries.get(countryName);
+                                stateName.add(country.States__c);
+                            }                                
+                           
+                           
+                                    if(tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && tempAccount.Age__pc > 18  && stateName.contains(tempAccount.PersonMailingState) &&  userinfo.getFirstName() != 'Website1')
+                                    {
+                                        updatedAcc1.Day1EmailCode__pc = '4D';
+                                    }
+                                  else if(tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && tempAccount.Age__pc > 18  && stateName.contains(tempAccount.PersonMailingState) && eCard.ReissueCount__c > 0  &&  userinfo.getFirstName() != 'Website1')
+                                  {
+                                       updatedAcc1.Day1EmailCode__pc = '4D';
+                                  }
+                           
+                           else if(eCard.eCardType__c == 'eFSO' && tempAccount.Product_Interested__c == 'FreeStyle Libre 2 system' && tempAccount.Age__pc > 4 && userinfo.getFirstName() != 'Website1')
+                            {
+                                UpdatedAcc1.Day1EmailCode__pc = '4B';
+                            }
+                            //Added by santhosh for Day1  email code 5B and 5D requested by Erich on Sep 7 2022
+                             if(tempAccount.Product_Interested__c == 'FreeStyle Libre 3 system' && tempAccount.Age__pc > 18  && stateName.contains(tempAccount.PersonMailingState) &&  userinfo.getFirstName() != 'Website1')
+                                    {
+                                        updatedAcc1.Day1EmailCode__pc = '5D';
+                                    }
+                                  else if(tempAccount.Product_Interested__c == 'FreeStyle Libre 3 system' && tempAccount.Age__pc > 18  && stateName.contains(tempAccount.PersonMailingState) && eCard.ReissueCount__c > 0  &&  userinfo.getFirstName() != 'Website1')
+                                  {
+                                       updatedAcc1.Day1EmailCode__pc = '5D';
+                                  }
+                           
+                           else if(eCard.eCardType__c == 'eFSO' && tempAccount.Product_Interested__c == 'FreeStyle Libre 3 system' && tempAccount.Age__pc > 4 && userinfo.getFirstName() != 'Website1')
+                            {
+                                UpdatedAcc1.Day1EmailCode__pc = '5B';
+                            }
+                             
+                                if (UpdatedAcc1 != null)
+                                {
+                                    accountUpdateSet.add(UpdatedAcc1);
+                                }
+                           
+                        }
+                    }
+                    else {
+                        break;
+                    }
+                }
+            }
+           
+            if (accountUpdateSet.size() > 0) {
+                List < Account > accountUpdateList = new List < Account > (accountUpdateSet);
+               
+                string contextUserName = UserInfo.getName();
+                System.debug('contextUserName::'+contextUserName);
+               
+                if(contextUserName.contains('Integration'))
+                {
+                    Database.DMLOptions dml = new Database.DMLOptions();
+                    dml.DuplicateRuleHeader.AllowSave = true; // If set as true then It will save.
+                   
+                    list<Database.SaveResult> sr2list = Database.Update(accountUpdateList, dml);
+                    for(Database.SaveResult sr2 : sr2list)
+                    {
+                        if (sr2.isSuccess())
+                        {
+                            System.debug('::'+'Duplicate account has been updated in Salesforce!');
+                        }
+                        else
+                        {
+                            System.debug('::'+'Not updated');        
+                        }
+                    }
+                }
+                else
+                {
+                    update accountUpdateList;
+                }
+               
+               
+               
+                //update accountUpdateList;
+            }
+           
+        } catch (Exception ex) {
+            ADC_Lib_DebugManager.debugException(ex,
+                                                ADC_Lib_LogCategories.APPLICATION_EC3,
+                                                ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+   
+    /**
+*@description: To handle Before Insert trigger for eCardFulfillmentRequest__c
+*@param: List<Sobject> type eCardFulfillmentRequest__c
+*@return: void
+**/
+    private static void populateParentAccount(List < eCardFulfillmentRequest__c > objList) {
+        ADC_Lib_DebugManager.push('Method :: populateParentAccount');
+       
+        try {
+            for (eCardFulfillmentRequest__c eCard: objList) {
+                if (eCard.ConnectionReceivedId == null) //It is from EC3
+                    eCard.EC3AccountID__c = eCard.Account__c;
+            }
+            if (Test.isRunningTest()) {
+                throw new ADC_Lib_Factory_Exception();
+            }
+        } catch (exception ex) {
+            ADC_Lib_DebugManager.debugException(ex,
+                                                ADC_Lib_LogCategories.APPLICATION_EC3,
+                                                ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+        }
+       
+    } //END METHODS
+   
+    /**
+* @description: To set lastModified on eCard on insert
+* @return: void
+* */
+    private static void updateeCardLastDateOnInsert(List < eCardFulfillmentRequest__c > eCardList) {
+        List < account > relatedAcc = new list < account > ();
+        Map<id,Account> accMap = new Map<id,Account>();
+        for (eCardFulfillmentRequest__c eCard: eCardList) {
+            if (eCard.account__c != null && !accMap.containsKey(eCard.account__c)){
+                accMap.put(eCard.account__c,new account(id = eCard.account__c, eCardLastModified__pc = system.now()));
+            }else if(eCard.account__c != null && accMap.containsKey(eCard.account__c)){
+                accMap.get(eCard.account__c).eCardLastModified__pc = system.now();
+            }
+            //eCard.eCardLastModified__c= system.today();
+        }
+        system.debug('set==='+accMap);
+        //relatedAcc.clear();
+        //relatedAcc.addAll(accSet);
+        // system.debug('relatedAcc===='+relatedAcc);
+        if (accMap.size() > 0)
+        {
+            //update accMap.values();
+           
+            string contextUserName = UserInfo.getName();
+            System.debug('contextUserName::'+contextUserName);
+           
+            if(contextUserName.contains('Integration'))
+            {
+                Database.DMLOptions dml = new Database.DMLOptions();
+                dml.DuplicateRuleHeader.AllowSave = true; // If set as true then It will save.
+               
+                list<Database.SaveResult> sr2list = Database.Update(accMap.values(), dml);
+                for(Database.SaveResult sr2 : sr2list)
+                {
+                    if (sr2.isSuccess())
+                    {
+                        System.debug('::'+'Duplicate account has been updated in Salesforce!');
+                    }
+                    else
+                    {
+                        System.debug('::'+'Not updated');        
+                    }
+                }
+            }
+            else
+            {
+                update accMap.values();
+            }
+        }
+       
+    }
+   
+    /**
+* @description: To set lastModified on eCard on update
+* @return: void
+* */
+    private static void updateeCardLastDateOnUpdate() {
+        list < account > relatedAcc = new list < account > ();
+        map < id, account > relatedAccMap = new map < id, account > ();
+        for (id eCard: trigger.newMap.keyset()) {
+            eCardFulfillmentRequest__c newRec = new eCardFulfillmentRequest__c();
+            eCardFulfillmentRequest__c oldRec = new eCardFulfillmentRequest__c();
+            newRec = (eCardFulfillmentRequest__c) trigger.newMap.get(eCard);
+            oldRec = (eCardFulfillmentRequest__c) trigger.oldMap.get(eCard);
+            if (newRec.Status__c != oldRec.Status__c ) {
+                //Commented line no.517 sinse there is no use
+                //relatedAcc.add(new account(id = newRec.account__c, eCardLastModified__pc = system.now()));
+                account acc = new account();
+                acc.id = newRec.account__c;
+                acc.eCardLastModified__pc = system.now();
+                relatedAccMap.put(acc.id, acc);
+            }
+        }
+       
+        //update relatedAcc;
+        system.debug('relatedAccMap.values() --' + relatedAccMap.values());
+       
+        if(!relatedAccMap.isEmpty()){
+            System.debug('relatedAccMap.values().size()==>'+relatedAccMap.values().size());
+           // update relatedAccMap.values();
+            /*if (relatedAccMap.values().size() > 50 && userinfo.getFirstName() == 'Santhosh Kumar' && userinfo.getLastName() == 'Kanniyappan') {
+                System.debug('relatedAccMap.values().size()==>'+relatedAccMap.values().size());
+                Integer delayInMinutes = 5;
+ADC_DTP_AccountHandler.isQueued = true;
+                System.enqueueJob(new UpdateEcardLastDateOnAccountQueue(relatedAccMap.values()));
+               
+            }else{
+                ADC_DTP_AccountHandler.isQueued = false;
+                update relatedAccMap.values();
+            }*/
+        }        
+    }
+   
+    /**
+*@description: presetFulfillmentMethodAndType
+*@param: List<eCardFulfillmentRequest__c>
+*@return: void
+**/
+    private static void presetFulfillmentMethodAndType(List < eCardFulfillmentRequest__c > objList) {
+        ADC_Lib_DebugManager.push('Method :: presetFulfillmentMethodAndType');
+       
+        Set < ID > accountIds = new Set < ID > ();
+        Map < id, Account > accMap = new Map < id, Account > ();
+        try {
+            String userFirstName = UserInfo.getFirstName();
+            String userLastName = UserInfo.getLastName();
+           
+            System.debug('objList::'+objList);
+            for (eCardFulfillmentRequest__c eCard: objList) {
+                System.debug('eCard::'+eCard);
+                accountIds.add(eCard.Account__c);
+            }
+            System.debug('accountIds::'+accountIds);
+            for (Account acc: [Select id, MarketingOptIn__pc, SMSOptIn__pc, PreferredContactMethod__pc, PersonEmail
+                               from Account Where ID IN: accountIds AND isPersonAccount = true])
+            {
+                System.debug('acc::'+acc);
+                accMap.put(acc.id, acc);
+               
+            }
+            System.debug('accMap::'+accMap);
+            for (eCardFulfillmentRequest__c eCard: objList) {
+                Account acc = accMap.get(eCard.Account__c);
+                System.debug('acc::'+acc);
+                if (((userFirstName != null) && userFirstName == 'ADC' && (userLastName != null) && userLastName == 'InformaticaUnity')
+                    && eCard.eCardType__c == system.label.eCardTypeEReplacement) {
+                        //do Nothing for OneStep  
+                    } else {
+                        if (acc.PersonEmail != null && acc.PersonEmail != '') {
+                            eCard.FulfillmentType__c = ADC_DTP_Util_Common.FEMAIL;
+                           
+                            if(eCard.Status__c != System.Label.Redeemed)
+                                eCard.Status__c = System.Label.Fulfilled;
+                            eCard.FulfillmentDate__c = Date.today();
+                            ecard.FulfillmentDateTime__c = DateTime.now();
+                        }
+                    }
+            }
+        } catch (Exception ex) {
+            ADC_Lib_DebugManager.debugException(ex,
+                                                ADC_Lib_LogCategories.APPLICATION_EC3,
+                                                ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+        }
+    }
+   
+    /**
+* @description: To set lastModified on eCard on update
+* @return: void
+* */
+    @TestVisible
+    private static void updateeCardProgramCode(List < eCardFulfillmentRequest__c > eCardList) {
+       
+       
+        ADC_DTP_CustomSettingSingleton customSetting = ADC_DTP_CustomSettingSingleton.getInstance();
+        Map < String, eCardProgramSetting__c > eCardProgramMap = customSetting.geteCardProgram();
+        for (eCardFulfillmentRequest__c eCard: eCardList)
+        {
+            system.debug('eCard::'+eCard);
+            system.debug('eCard::'+eCard.id);
+            system.debug('eCard.Program_Code__c::'+eCard.Program_Code__c);
+            system.debug('eCard.Card_Program_Code__c::'+eCard.Card_Program_Code__c);
+            for (eCardProgramSetting__c eCardProgram: eCardProgramMap.values())
+            {
+               
+                if(eCard.Program_Code__c=='0' || eCard.Card_Program_Code__c=='0')
+                {
+                    eCard.Program_Code__c = '0';
+                    eCard.Card_Program_Code__c = '0';
+                }
+                else if(eCard.Program_Code__c=='49' && eCardProgram.CardType__c == eCard.eCardType__c){
+                    eCard.Program_Code__c = '49';
+                    eCard.Card_Program_Code__c = '49';
+                }
+                else if (eCardProgram.CardType__c == eCard.eCardType__c)
+                {
+                    eCard.Program_Code__c = eCardProgram.ProgramId__c;
+                    eCard.Card_Program_Code__c = eCardProgram.ProgramId__c;
+                }
+            }
+        }
+       
+    }
+   
+    /*private static void getExistingCardWithMemebrId(List<eCardFulfillmentRequest__c> eCardList)
+{
+Map<Id, eCardFulfillmentRequest__c> oldeCards = (Map<Id, eCardFulfillmentRequest__c>) Trigger.OldMap;
+Id eCardRecordTypeId = Schema.SObjectType.eCardFulfillmentRequest__c.getRecordTypeInfosByName().get(System.Label.eCardRecordTypeIntermittent).getRecordTypeId();
+
+for(eCardFulfillmentRequest__c eCard : eCardList)
+{
+if((Trigger.IsInsert && ecard.RecordTypeId != eCardRecordTypeId)
+|| (Trigger.isUpdate && oldeCards.get(ecard.Id).recordTypeId == eCardRecordTypeId))
+{    
+if(eCard.IsMemberIdFromStash__c)
+{
+List<eCardFulfillmentRequest__c> existingeCard = [SELECT Id FROM eCardFulfillmentRequest__c
+WHERE MemberID__c = :eCard.MemberID__c
+and IsReIssued__c = false
+and Program_Code__c = :eCard.Program_Code__c];
+if(!existingeCard.isEmpty())
+{
+String tempMemberNumber = null;
+ADC_DTP_EcardService service= new ADC_DTP_EcardService();
+//
+// If the member ID assigned to the current eCard is already used on another eCard
+// (since isUsed flag is updated in a future method),
+// try to get an unused MemberId for the current card
+//
+do{
+Map<String,String> eCardInfoFromTCMap = service.lookupOnEmergencytable(eCard.Program_Code__c);
+if(eCardInfoFromTCMap == null || eCardInfoFromTCMap.get(System.Label.MemberId) == System.Label.None){
+
+eCard.addError(System.Label.NoecardMessage);
+break;
+}else{    
+tempMemberNumber  = eCardInfoFromTCMap.get(System.Label.MemberId);
+}
+}while(tempMemberNumber == eCard.MemberID__c);
+if(tempMemberNumber != null) eCard.MemberID__c = tempMemberNumber;
+}
+}
+}
+}
+}
+*/
+   
+    /*private static void pushtoPartnerRecordStaging(List<eCardFulfillmentRequest__c> objList){
+        ADC_Lib_DebugManager.push('Method :: pushtoPartnerRecordStaging');
+        try
+        {
+            list<PartnerRecordStaging__c> listPartnerRecordStaging = new list<PartnerRecordStaging__c>();
+            list<PartnerRecordStaging__c> listpartnerAcc =  new list<PartnerRecordStaging__c>();
+            List<PartnerNetworkConnection> partnerNetConList = [Select id from PartnerNetworkConnection where connectionStatus = 'Accepted' AND
+                                                                connectionName = :CONNECTION_NAME];
+            System.debug('partnerNetConList:::'+partnerNetConList);
+           
+           
+            for(eCardFulfillmentRequest__c eCard : objList)
+            {
+                if(string.isNotBlank(eCard.Account__c) )
+                {
+                    PartnerRecordStaging__c obj = new PartnerRecordStaging__c();
+                    obj.ConnectionID__c = partnerNetConList[0].id;
+                    obj.RecordID__c = eCard.Id;
+                    obj.ParentRecordID__c = eCard.Account__c;
+                    obj.RecordObject__c = 'eCard';
+                    listPartnerRecordStaging.add(obj);
+                }
+            }
+           
+            System.debug('listPartnerRecordStaging::'+listPartnerRecordStaging);
+            insert listPartnerRecordStaging;
+            System.debug('listPartnerRecordStaging:::'+listPartnerRecordStaging);
+           
+            Map<string,PartnerRecordStaging__c> MapPartnerEcardParentId = new Map<string,PartnerRecordStaging__c>();
+            for(PartnerRecordStaging__c item : [Select Id, recordId__c, ParentRecordID__c,is_Shared__c,isPushed__c from PartnerRecordStaging__c where recordId__c like '001%' and (is_Shared__c != true and isPushed__c != true)])
+            {
+                MapPartnerEcardParentId.put(item.recordId__c, item);
+            }
+           
+            list<PartnerRecordStaging__c> listPartnerRecordParent = new  list<PartnerRecordStaging__c>();
+            for(PartnerRecordStaging__c item : listPartnerRecordStaging)
+            {
+                if(MapPartnerEcardParentId.get(item.ParentRecordID__c) == null)
+                {
+                    PartnerRecordStaging__c obj = new PartnerRecordStaging__c();
+                    obj.ConnectionID__c = partnerNetConList[0].id;
+                    obj.RecordID__c = item.ParentRecordID__c;
+                    //obj.ParentRecordID__c = eCard.Account__c;
+                    obj.RecordObject__c = 'Account';
+                    listPartnerRecordParent.add(obj);
+                }
+            }
+           
+            insert listPartnerRecordParent;
+            System.debug('MapPartnerEcardParentId::'+MapPartnerEcardParentId);
+           
+           
+        }
+        catch(Exception ex)
+        {
+            System.debug('ex::'+ex);
+            ADC_Lib_DebugManager.debugException(ex,
+                                                ADC_Lib_LogCategories.APPLICATION_EC3,  
+                                                ADC_Lib_LogCategories.LOG_HELPER);
+            ADC_Lib_DebugManager.popAll();
+        }
+    } */
+   
+   
+    /*    
+private static void addAccToCampaign(List<eCardFulfillmentRequest__c> eCardList)
+{
+ADC_Lib_DebugManager.push('Method :: addAccToCampaign');
+try
+{
+Set<Id> accIdSet = new Set<Id>();
+Campaign camp = [SELECT Id FROM Campaign WHERE Name=:System.Label.eSampleUnredeemedCampaign LIMIT 1];
+List<CampaignMember> campMemList = new List<CampaignMember>();
+Map<Id,Id> accContIdMap = new Map<Id,Id>();
+for(eCardFulfillmentRequest__c eCard : eCardList)
+{
+if(eCard.eCardType__c == System.Label.eSample)
+accIdSet.add(eCard.Account__c);
+}
+List<Account> accList = [SELECT Id, PersonContactId FROM Account WHERE Id IN :accIdSet];
+List<Id> contactIdList = new List<Id>();
+for(Account acc : accList)
+{
+contactIdList.add(acc.PersonContactId);
+}
+for(Id conId : contactIdList)
+{
+
+CampaignMember campMem = new CampaignMember(
+CampaignId=camp.Id,
+ContactId=conId
+);
+campMemList.add(campMem);
+
+}
+
+if(!campMemList.isEmpty())
+insert campMemList;
+//System.debug('campMemList===== ' + campMemList);
+}catch (Exception ex) {
+ADC_Lib_DebugManager.debugException(ex,
+ADC_Lib_LogCategories.APPLICATION_EC3,
+ADC_Lib_LogCategories.LOG_HELPER);
+ADC_Lib_DebugManager.popAll();
+}
+}
+*/
+    private static void setExternalSystemName(List < eCardFulfillmentRequest__c > eCardList)
+    {
+        Id usrId = UserInfo.getUserId();
+        User usr = [Select Name From User where Id = :usrId];
+        for(eCardFulfillmentRequest__c eCard: eCardList)
+        {
+           
+            if(usr.Name != 'ADC InformaticaUnity')
+            {
+                System.debug('');
+                eCard.External_System_Name__c = 'EC3';
+            }
+        }
+       
+    }
+    public static void updateEcardFulfilledforWebsite(List <eCardFulfillmentRequest__c> ecardlist)
+    {
+        Id usrId = UserInfo.getUserId();
+        User usr = [Select Name From User where Id = :usrId];
+        for(eCardFulfillmentRequest__c eCard: eCardList)
+        {
+           
+            if(usr.Name == 'Website1 Integration' && eCard.eCardType__c == 'eFSO')
+            {
+                eCard.Status__c = system.label.Fulfilled;
+           
+            }
+        }
+    }
+} //END Class

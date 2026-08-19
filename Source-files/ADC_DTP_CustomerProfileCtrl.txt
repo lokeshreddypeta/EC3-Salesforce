@@ -1,0 +1,46 @@
+/**
+********************************************************************************
+Apex Class Name -  ADC_DTP_CustomerProfileCtrl
+Version - 1.0
+Created Date - Apr 18, 2017
+Function - To fetch all the enrollment status indicators and display in Lightning component
+           
+Division - ADC_DTP
+
+Modification Log :
+--------------------------------------------------------------------------------
+
+* Developer                    Date                     Description
+* -------------------     ------------         -----------------------
+* Cognizant Team        Apr 18, 2017                 Original Version
+*********************************************************************************
+*/
+public class ADC_DTP_CustomerProfileCtrl {
+    @AuraEnabled//(cacheable=true)
+    public static Account getAccountInfo(Id accId)
+    {
+        Account acc = new Account();
+        acc = [SELECT Id, FirstName, E_Savings_Status_Indicator__c, eSampleStatusIndicator__c,eSampleIndicator14Day__c, RxEnrollmentStatusIndicator__c,
+               RxEnrollmentStatus__c, MarketingOptInIndicator__pc, SMSOptInIndicator__pc,eSampleEnrollmentStatus__c,X14_Day_eSample_Enrollment_Status__c,
+               eSavingsEnrollmentStatus__c,MarketingOptIn__pc,SMSOptIn__pc,homeActivationStatus__c,HomeActivation_Status_Indicator__c,Day1ProgramStatus__c,
+               DayoneProgramStatusIndicator__c,FreeSensorOfferstatus__c,FreeSensorOfferstatusIndicator__c,RxRetrievalOptIndicator__pc, eSVPEnrollmentStatus__c,
+               eSVPStatusIndicator__c,FSL2DependentProgramStatusIndicator__c,FSL2_Dependent_Enrollment_Status__c,FSL2EsavingProgramStatusIndicator__c,FSL2EnrollmentStatus__c,FSL2_Plus_Enrollment_Status__c,FSL2_Plus_Enrollment_Status_Dependent__c,FSL2PlusEsavingProgramStatusIndicator__c,FSL2PlusDependentProgramStatusIndicator__c,CustomerType__pc,
+               FSL3EnrollmentStatus__c,FSL3_eSavingsStatusIndicator__c,FSL3_DependentProgramStatusIndicator__c,FSL3_Dependent_Enrollment_Status__c,
+               FSL3_Plus_Enrollment_Status__c,FSL3_Plus_Dependent_Enrollment_Status__c,FSL3_Plus_eSavingsStatusIndicator__c,FSL3Plus_DependentProgramStatusIndicator__c
+               FROM Account WHERE Id = :accId];
+        return acc;
+    }
+   
+    @AuraEnabled(cacheable=true)
+    public static Map<String,String> getLibreProgramStatus() {
+        Map<String,String> LibreProgramStatusMap = new Map<String,String>();
+        List<LibreProgramStatus__c> LibreProgramStatus =  LibreProgramStatus__c.getall().values();
+        for(LibreProgramStatus__c lps: LibreProgramStatus)
+        {
+            System.debug('Name === '+lps.Name+' Active ==== '+lps.isActive__c);
+            LibreProgramStatusMap.put(lps.Name,String.valueof(lps.isActive__c));
+        }
+        System.debug('LibreProgramStatus ===== '+LibreProgramStatusMap);
+        return LibreProgramStatusMap;
+    }
+}//END Class ADC_DTP_CustomerProfileCtrl

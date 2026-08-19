@@ -42,14 +42,19 @@ public with sharing class ADC_DTP_UFP_EFSOEligibilityService {
         }
     }
 
-    /** Evaluates the prospective Account before UFP makes any TrialCard callout. */
+    /**
+     * Evaluates the prospective Account using its latest values before UFP makes an eCard decision.
+     * A prior active offer is retained only after the current values pass all UFP eligibility checks.
+     */
     public static Result evaluate(Account prospectiveAccount, Account priorAccount){
         if(prospectiveAccount == null){
             return new Result(false, System.Label.Unknown, 'Account data is required');
         }
         Date birthdate = getPersonBirthdate(prospectiveAccount);
+        Boolean hasExistingActiveOffer = priorAccount != null &&
+            priorAccount.FreeSensorOfferstatus__c == System.Label.EnrolledandNotRedeemed;
 
-        // This rule is evaluated before an existing-card shortcut. A customer
+        // This rule is evaluated before all other eligibility checks. A customer
         // must never receive an existing voucher when the latest submitted
         // Previous Meter and Product Interested represent the same product.
         if(hasInvalidPreviousMeterProductCombination(prospectiveAccount)){
@@ -57,15 +62,6 @@ public with sharing class ADC_DTP_UFP_EFSOEligibilityService {
             return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
                 'Previous Meter and Product Interested cannot be the same for Free Sensor Offer eligibility',
                 true);
-        }
-
-        // Preserve an existing redeemed/active offer; UFP must not issue another
-        // TrialCard member merely because profile fields are updated.
-        if(priorAccount != null &&
-           priorAccount.FreeSensorOfferstatus__c == System.Label.EnrolledandNotRedeemed){
-            prospectiveAccount.FreeSensorOfferstatus__c = priorAccount.FreeSensorOfferstatus__c;
-            return new Result(false, prospectiveAccount.FreeSensorOfferstatus__c,
-                'Free Sensor Offer is already enrolled');
         }
 
         // Match the base Free Sensor Offer prerequisites required before
@@ -112,7 +108,12 @@ public with sharing class ADC_DTP_UFP_EFSOEligibilityService {
         Boolean day1WillBeEnrolled = isDay1EnrolledOrEligible(eligibilityAccount);
         if(day1WillBeEnrolled && meetsUfpEfsoMinimumAge(birthdate, prospectiveAccount)){
             prospectiveAccount.Day1ProgramStatus__c = System.Label.Enrolled;
-            prospectiveAccount.FreeSensorOfferstatus__c = System.Label.EligibleAndNotOffered;
+            // Keep the active enrollment status only after the latest Account
+            // values pass every UFP eligibility check. If they fail above, the
+            // Account Handler writes the resulting Ineligible or Unknown status.
+            prospectiveAccount.FreeSensorOfferstatus__c = hasExistingActiveOffer
+                ? priorAccount.FreeSensorOfferstatus__c
+                : System.Label.EligibleAndNotOffered;
             return new Result(true, prospectiveAccount.FreeSensorOfferstatus__c, null);
         }
 

@@ -1,0 +1,57 @@
+({
+doInit : function(component, event, helper) {
+       
+var recId = component.get("v.recordId");
+        var actionprogrammap = component.get("c.getLibreProgramStatus");
+        var action = component.get("c.getAccountInfo");
+        action.setParams({
+            accId: recId
+        });
+        action.setCallback(this,function(response){
+            var state = response.getState();
+            var eSampleStatus;
+            if(component.isValid && state == "SUCCESS"){
+                var res = response.getReturnValue();
+                //alert(JSON.stringify(res));
+                component.set("v.acc",res);
+                eSampleStatus = res.eSampleEnrollmentStatus__c;
+            }
+            actionprogrammap.setCallback(this, function(response1) {
+                var state = response1.getState();
+                if (component.isValid() && state === "SUCCESS") {
+                   
+                    var resp = response1.getReturnValue();
+                    // alert(JSON.stringify(resp));
+                    console.log('resp test --' +JSON.stringify(resp));
+                    if(resp.eSaving=="true") $A.util.removeClass(component.find("esaving"), 'hide');
+                    if(resp.RxR=="true") $A.util.removeClass(component.find("rxr"), 'hide');
+                   // if(resp.HomeActivation=="true") $A.util.removeClass(component.find("HomeActivation"), 'hide');
+                    if(resp.eSample=="true" || $A.get("$Label.c.eSampleEnrolledStatuses").includes(eSampleStatus)) $A.util.removeClass(component.find("esample"), 'hide');
+                    if(resp.eFRO=="true") $A.util.removeClass(component.find("14Dayesample"), 'hide');
+                    if(resp.eSVP=="true") $A.util.removeClass(component.find("eSVP"), 'hide');
+                    if(resp.HomeActivationProgram=="true") $A.util.removeClass(component.find("homeActivation"), 'hide');
+                    if(resp.Day1=="true") $A.util.removeClass(component.find("Day1"), 'hide');
+                    if(resp.FreeSensorOffer=="true") $A.util.removeClass(component.find("FreeSensor"), 'hide');
+                    if(resp.FSL2=="true") $A.util.removeClass(component.find("FSL2Esaving"), 'hide');
+                    //Added by Santhosh for fsl2 plus
+                    if(resp.FSL2Plus=="true") $A.util.removeClass(component.find("FSL2PlusEsaving"), 'hide');
+                    if(resp.FSL2PlusDependent=="true") $A.util.removeClass(component.find("FSL2PlusDependent"), 'hide');
+                    if(resp.FSL2Dependent=="true") $A.util.removeClass(component.find("FSL2Dependent"), 'hide');
+                    // Added by Lokesh for FSL3 Changes date on 01-July-2022
+                    if(resp.FSL3=="true") $A.util.removeClass(component.find("FSL3"), 'hide');
+                    if(resp.FSL3Dependent=="true") $A.util.removeClass(component.find("FSL3Dependent"), 'hide');
+                     //Added by Santhosh for FSL3 Plus changes date on 4-oct-2024
+                    if(resp.FSL3Plus=="true") $A.util.removeClass(component.find("FSL3Plus"), 'hide');
+                    if(resp.FSL3PlusDependent=="true") $A.util.removeClass(component.find("FSL3PlusDependent"), 'hide');
+
+
+                   
+                   
+                }
+            });
+            $A.enqueueAction(actionprogrammap);
+           
+        });
+         $A.enqueueAction(action);
+}
+})
